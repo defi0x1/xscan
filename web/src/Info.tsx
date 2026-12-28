@@ -37,16 +37,16 @@ export function Hero({ d, trades, candles, tf }: { d: Token; trades: Trade[] | u
   const points = inside.length > 7 ? inside : d.spark, facts = quiet ? null : periodFacts(d, span, trades, candles, tf);
   return (
     <section className={"hero" + (quiet ? " still" : "")}>
-      {points.length > 1 && <Area points={points} up={has(move) && moveClass(move) !== "flat" ? move > 0 : points.at(-1)! >= points[0]!} />}
       <div className="pair">
         <div><small>{t(quiet ? priceWord(d) : "price")}</small><strong><Tick n={d.price_usd} v={usdPrice(d.price_usd)} /></strong></div>
         <div className="cap-mc"><small>{t("mc")}</small><strong><Tick n={d.mcap_usd} v={fUsd(d.mcap_usd)} /></strong></div>
         {!quiet && has(move) && <span className={"move " + moveClass(move)}><Arrow v={move} />{fPct(move)}</span>}
       </div>
+      {points.length > 1 && <Area points={points} up={has(move) && moveClass(move) !== "flat" ? move > 0 : points.at(-1)! >= points[0]!} />}
       {!quiet && <>
-        <div className="per" role="group" aria-label={t("period")}>
+        {life < PERIODS[0]![1] ? <p className="fresh">{t("sinceLaunch", { t: fLong(life, t) })}</p> : <div className="per" role="group" aria-label={t("period")}>
           {PERIODS.map(([k, long]) => { const v = changeOf(d, k); return <button type="button" key={k} className={moveClass(v)} aria-pressed={k === key} data-tip={life < long ? t("sinceLaunch", { t: fLong(life, t) }) : undefined} onClick={() => setChosen(k)}><small>{t(k)}</small><b><Arrow v={v} />{fPct(v)}</b></button>; })}
-        </div>
+        </div>}
         {facts && (
           <p className="facts">
             {facts.count === 0 ? t("noneIn", { p: t(key) }) : <>

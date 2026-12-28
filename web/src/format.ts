@@ -28,7 +28,7 @@ export function fUsd(n: Num): string {
 export const fNum = (n: Num) => (has(n) ? n.toLocaleString("en-US") : DASH);
 export function fPct(n: Num): string {
   if (!has(n)) return DASH;
-  const a = Math.abs(n), s = a >= 1000 ? fNum(Math.round(a)) : a.toFixed(a >= 100 ? 0 : 1);
+  const a = Math.abs(n), s = a >= 1e6 ? ">999K" : a >= 1000 ? (a / 1000).toFixed(a >= 1e4 ? 0 : 1) + "K" : a.toFixed(a >= 100 ? 0 : 1);
   return (Number(s) === 0 ? "" : n > 0 ? "+" : "−") + s + "%";
 }
 export const fShare = (n: number) => (n >= 10 || Number.isInteger(n) ? Math.round(n) : n.toFixed(1)) + "%";
