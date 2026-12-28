@@ -63,7 +63,7 @@ One worker, one import at a time; at most 10 queued and 60 started an hour, else
    over after c. Pool state at c by eth_call, unless the collector has already stored a newer one.
 3. The last 86,400 blocks up to c, newest first, in chunks of 100. OKB price per hour from the price pool, else the current one.
    At most 50,000 swaps; older ones are then left out. gap_from/gap_to are the blocks still missing: a failed import resumes there.
-- Never flagged, never in /api/tokens or /api/record; no wallet lookups, risk check, logo or links. Volume, swaps and buys: last 24 h.
+- Never flagged, never in /api/tokens or /api/record; no wallet lookups; risk, logo and links as for new tokens. Volume, swaps and buys: last 24 h.
 - viewed_at is set by GET /api/tokens/{address}, at most once a minute. An hour after the last view it becomes NULL: stats stop and the
   collector drops the token's V2 and V3 swaps. V4 pools stay followed, as their liquidity is a sum of events. The next GET imports the gap.
 - Tokens no longer followed (older than a day, not flagged) and those with status 'expired' and first_liq_at = 0 are imported too.

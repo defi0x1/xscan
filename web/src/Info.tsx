@@ -87,7 +87,8 @@ export function Since({ d, rule }: { d: Token; rule: Rule }) {
 }
 
 const DEPTH: [number, Key][] = [[5, "thin"], [20, "fair"], [Infinity, "deep"]];
-export function Market({ d }: { d: Token }) {
+/** partial: older trades are still arriving, so the sums are at least this much. */
+export function Market({ d, partial }: { d: Token; partial: boolean }) {
   const t = useT(), dead = isDead(d), age = useClock(() => (d.first_liq_at ? fAge(now() - d.first_liq_at, t) : "–"));
   const sells = has(d.buys) && has(d.swaps) ? Math.max(0, d.swaps - d.buys) : null;
   const share = !dead && has(d.liquidity_usd) && has(d.mcap_usd) && d.mcap_usd > 0 ? (d.liquidity_usd / d.mcap_usd) * 100 : null;
@@ -96,8 +97,8 @@ export function Market({ d }: { d: Token }) {
     <section className="mkt">
       <div className="cells">
         {cell("drop", "h-liq", <Tip text={t("tLiq")} focusable>{t("liq")}</Tip>, dead ? t(liqWord(d)) : fUsd(d.liquidity_usd), dead && fUsd(d.liquidity_usd))}
-        {cell("bars", "h-vol", t("vol24"), fUsd(d.volume_usd))}
-        {cell("swap", "h-tr", t("trades24"), fNum(d.swaps), sells != null && <><span className="up">{fNum(d.buys)}</span> / <span className="down">{fNum(sells)}</span></>)}
+        {cell("bars", "h-vol", t("vol24"), fUsd(d.volume_usd) + (partial ? "+" : ""))}
+        {cell("swap", "h-tr", t("trades24"), fNum(d.swaps) + (partial ? "+" : ""), sells != null && <><span className="up">{fNum(d.buys)}</span> / <span className="down">{fNum(sells)}</span></>)}
         {cell("clock", "h-age", t("age"), age)}
       </div>
       {share != null && (

@@ -71,8 +71,8 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
   const [picked, setPicked] = useState<number>(), [range, setRange] = useState<number>(0);
   const [again, setAgain] = useState(0), [step, setStep] = useState(0), turn = version + "." + again + "." + step;
   const token = usePolled<TokenDetail>("/tokens/" + address, turn), given = token.value;
-  // Unknown to Xscan, or known without a single number: ask for its history.
-  const imp = useImport(address, row?.price_usd == null && (token.error === "missing" && !given || !!given && !given.flag && given.price_usd == null && given.liquidity_usd == null));
+  // Unknown to Xscan, known without a single number, or no longer followed: ask for its history. Flagged tokens keep their final result.
+  const imp = useImport(address, row?.price_usd == null && (token.error === "missing" && !given || !!given && !given.flag && (given.archived || given.price_usd == null && given.liquidity_usd == null)));
   useEffect(() => setStep(imp.step), [imp.step]);
   const asking = imp.state === "queued" || imp.state === "importing";
   // A period longer than the token's life is its whole life, so it gets the same candles. Fixed once known: the candles must not switch by themselves.
@@ -165,7 +165,7 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
           {f ? <Since d={d} rule={rule} /> : limits && !d.archived && !d.imported && !blank && (
             <section className="d-prog"><h2>{label("limits", "tFlagged")}</h2>{d.status !== "watching" && <p>{t(d.status === "blocked" ? "stBlocked" : "stExpired")}</p>}<Progress d={d} limits={limits} /></section>
           )}
-          {!blank && <Market d={d} />}
+          {!blank && <Market d={d} partial={asking} />}
           <Wallets d={d} limits={limits} rule={rule} />
           <RiskBlock d={d} rule={rule} />
           <Contract d={d} />

@@ -2,6 +2,7 @@
 import argparse
 import json
 import re
+import sqlite3
 from pathlib import Path
 from math import isclose
 from statistics import median
@@ -50,16 +51,47 @@ def check_rollout(dist):
     return errors
 
 
+def check_migration(before, after):
+    """Compare immutable flag fields and known senders on overlapping flagged swaps."""
+    if before.samefile(after):
+        raise ValueError("Provide two distinct snapshots")
+    db = sqlite3.connect(after.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        db.execute("ATTACH DATABASE ? AS prior", (before.resolve().as_uri() + "?mode=ro",))
+        db.execute("PRAGMA query_only = ON")
+        db.execute("BEGIN")
+        flags, changed = db.execute("""
+            SELECT COUNT(*), COUNT(*) FILTER (WHERE n.token IS NULL OR n.at != o.at
+                OR n.price_usd != o.price_usd OR n.peak_price < o.peak_price
+                OR (o.final_at IS NOT NULL AND (n.final_at IS NOT o.final_at
+                    OR n.price_24h IS NOT o.price_24h OR n.peak_price != o.peak_price)))
+            FROM prior.flags o LEFT JOIN main.flags n USING(token)
+        """).fetchone()
+        known, lost = db.execute("""
+            SELECT COUNT(*), COUNT(*) FILTER (WHERE n.wallet IS NOT o.wallet)
+            FROM prior.swaps o JOIN main.swaps n USING(tx, log_index, token)
+            JOIN prior.flags f ON f.token = o.token WHERE o.wallet IS NOT NULL
+        """).fetchone()
+    finally:
+        db.close()
+    print(f"Migration: {changed}/{flags} flag regressions, {lost}/{known} known senders missing or changed")
+    return ([f"{changed} flag regressions"] if changed else []) + ([f"{lost} sender regressions"] if lost else [])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, default=Path(__file__).resolve().parents[1] / "web" / "dist",
                         help="Build output of the deployed revision when local development has moved on")
+    parser.add_argument("--migration", type=Path, nargs=2, metavar=("BEFORE", "AFTER"),
+                        help="Compare two SQLite databases read-only after a local rollout")
     args = parser.parse_args()
     feed = get("tokens")
     tokens = feed["tokens"]
     record = get("record")
     print("block", feed["block"], "lag", feed["lag_secs"], "tokens", len(tokens))
     errors = check_summary(record) + check_rollout(args.dist)
+    if args.migration:
+        errors.extend(check_migration(*args.migration))
     if len({t["address"] for t in tokens}) != len(tokens):
         errors.append("duplicate token in feed")
     if record["final_count"] != sum(x["x_24h"] is not None for x in record["items"]):
