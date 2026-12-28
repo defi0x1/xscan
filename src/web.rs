@@ -99,6 +99,8 @@ fn router(ctx: Ctx, latest: watch::Receiver<Latest>, imports: Arc<Imports>) -> R
             res.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-cache"));
             res
         }))
+        // Leaves /api/events and images alone.
+        .layer(tower_http::compression::CompressionLayer::new())
         .with_state(Arc::new(App { ctx, latest, tokens: Cache::default(), record: Cache::default(), imports }))
 }
 
@@ -350,7 +352,8 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
         change_6h: change(r.get::<_, Option<f64>>("price_6h")?.or(launch)),
         change_24h: change(r.get::<_, Option<f64>>("price_24h_ago")?.or(day_start)),
         risk: r.get::<_, Option<String>>("risk")?.and_then(|j| serde_json::from_str(&j).ok()),
-        spark,
+        // Five digits draw the same line; all seventeen would be a third of the feed.
+        spark: spark.iter().map(|p| format!("{p:.4e}").parse().unwrap_or(*p)).collect(),
         flag,
     })
 }

@@ -140,7 +140,7 @@ async fn download(url: &str) -> Result<Vec<u8>> {
 fn shrink(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = Limits::default();
-    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(8192), Some(8192), Some(256 << 20));
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(4096), Some(4096), Some(64 << 20));
     reader.limits(limits);
     let mut png = vec![];
     reader.decode().context("not an image")?.thumbnail(LOGO_PX, LOGO_PX).write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
