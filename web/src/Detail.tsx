@@ -1,5 +1,7 @@
 import { lazy, type ReactNode, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { type Candle, type Limits, now, type Token, type TokenDetail, useClock, useImport, usePolled } from "./api";
+import { BoostContext, BoostDialog, BoostPanel, Bolt, useGold } from "./Boost";
+import { PATHS, plainClick, QUERY } from "./route";
 import { clock, dayClock, fAge, fNum, fUsd, type Num, short, usdPrice } from "./format";
 import { type Key, LangContext, useT } from "./text";
 import { Archived, Contract, Hero, Market, RiskBlock, Since, Wallets } from "./Info";
@@ -69,10 +71,10 @@ function PoolLink({ id }: { id: string }) {
   return <a href={(contract ? "https://web3.okx.com/explorer/xlayer/address/" : "https://www.geckoterminal.com/x-layer/pools/") + id} target="_blank" rel="noopener noreferrer" aria-label={label} data-tip={label}><Icon name="out" /></a>;
 }
 
-interface Props { address: string; /** The same token in the feed. */ row: Token | undefined; limits: Limits | undefined; rule: Record<string, string | number> | undefined; version: number; starred: boolean; onStar: (a: string) => void; onClose: () => void }
+interface Props { address: string; /** The same token in the feed. */ row: Token | undefined; limits: Limits | undefined; rule: Record<string, string | number> | undefined; version: number; starred: boolean; onStar: (a: string) => void; onClose: () => void; onGo: (path: string) => void; onBoosted: () => void }
 
 /** Rendered with the address as key, so its state never leaks from one token to the next. */
-export function Detail({ address, row, limits, rule, version, starred, onStar, onClose }: Props) {
+export function Detail({ address, row, limits, rule, version, starred, onStar, onClose, onGo, onBoosted }: Props) {
   const t = useT(), zh = useContext(LangContext) === "zh";
   const [picked, setPicked] = useState<number>(), [range, setRange] = useState<number>(0);
   const [again, setAgain] = useState(0), [step, setStep] = useState(0), turn = version + "." + again + "." + step;
@@ -91,26 +93,28 @@ export function Detail({ address, row, limits, rule, version, starred, onStar, o
   else if (life.current == null && known) life.current = known.first_liq_at ? now() - known.first_liq_at : 86400;
   const span = life.current, tf = picked ?? frameFor(range ? Math.min(range, span ?? 86400) : span ?? 86400);
   const candles = usePolled<Candle[]>(span == null ? null : `/tokens/${address}/candles?tf=${tf}`, turn);
+  const boost = useContext(BoostContext), [boosting, setBoosting] = useState(0), openBoost = () => setBoosting((n) => n + 1);
   const back = useRef<HTMLButtonElement>(null);
   useEffect(() => { back.current?.focus({ preventScroll: true }); }, []);
 
   const full = token.value, stale = (full && token.error) || (candles.value && candles.error);
   // By the time of the numbers, not of the request: the feed may come from a cache that is a few seconds old.
-  const d: Token | undefined = !full || (row && (row.stats_at ?? 0) > (full.stats_at ?? 0)) ? row ?? full : full, f = d?.imported ? null : d?.flag;
+  const d: Token | undefined = !full || (row && (row.stats_at ?? 0) > (full.stats_at ?? 0)) ? row ?? full : full, f = d?.imported ? null : d?.flag, gold = useGold(d?.boosts);
   const retry = <button type="button" className="again" onClick={() => setAgain((n) => n + 1)}>{t("retry")}</button>;
   const age = useClock(() => (d?.first_liq_at ? t("old", { t: fAge(now() - d.first_liq_at, t) }) : ""));
+  const lost = !d || (d.price_usd == null && d.liquidity_usd == null && !f);
   const top = (
     <div className="d-top">
       <button type="button" className="d-back" ref={back} onClick={onClose} aria-label={t("backTo")}><Icon name="back" /></button>
       {d && <Avatar d={d} />}
       <div className="d-id">
-        <h1>{d?.symbol || short(address)}{d?.quote_symbol && <span className="quote">/{d.quote_symbol}</span>}</h1>
+        <h1><span className={gold}>{d?.symbol || short(address)}</span>{d?.quote_symbol && <span className="quote">/{d.quote_symbol}</span>}<Bolt n={d?.boosts} /></h1>
         {d && <p>{d.name !== d.symbol && <span className="name">{d.name}</span>}<Dex name={d.dex} />{d.imported && <span className="old asked" tabIndex={0} data-tip={t("askedP")}>{t("asked")}</span>}{age && <span>{age}</span>}<span className="d-ca">{t("contract")} <CopyAddress address={address} /></span></p>}
       </div>
       {d && <Star on={starred} symbol={d.symbol || short(address)} onClick={() => onStar(address)} label={t(starred ? "watching" : "watch")} />}
+      {d && boost && !lost && !asking && <button type="button" className="b-btn" onClick={openBoost}><Icon name="bolt" />{t("boost")}</button>}
     </div>
   );
-  const lost = !d || (d.price_usd == null && d.liquidity_usd == null && !f);
   // The newest trades come first, so the chart can open long before all of the history is there.
   if (lost || asking) {
     const seen = !!full && (candles.value?.length ?? 0) > 1;
@@ -172,6 +176,7 @@ export function Detail({ address, row, limits, rule, version, starred, onStar, o
         </div>
         <div className="d-right">
           <Hero key={address} d={d} trades={full?.trades} candles={list} tf={tf} />
+          <BoostPanel d={d} rank={row?.trending_rank} onBoost={openBoost} />
           <Archived d={d} />
           {dead && !d.archived && <p className="dead"><b>{t(liqWord(d))}</b> {t("deadP", { v: fUsd(d.liquidity_usd) })} {d.swaps === 0 ? t("noTradesL") : d.swaps ? t("fromLast") : ""}</p>}
           {blank && !f && <p className="dead"><b>{t("noNumH")}</b> {imp.state === "busy" ? <>{t("impBusyP")} <button type="button" className="again" onClick={imp.retry}>{t("retry")}</button></> : imp.state === "unsupported" ? t("impUnP") : t("noNumP")}</p>}
@@ -186,6 +191,7 @@ export function Detail({ address, row, limits, rule, version, starred, onStar, o
           <div className={"d-go" + (dead || blank || d.archived ? " quiet" : "")} aria-label={t("links")} role="group">{LINKS.map(([name, url]) => <a key={url} href={url + address} target="_blank" rel="noopener noreferrer">{name ?? t("explorer")}</a>)}</div>
         </div>
       </div>
+      {boost && <BoostDialog d={row ? { ...d, wallets_1h: row.wallets_1h } : d} open={boosting} onLive={() => { onBoosted(); setAgain((n) => n + 1); }} page={{ href: PATHS.boosts + QUERY, onClick: (e) => { if (plainClick(e)) { e.preventDefault(); onGo(PATHS.boosts); } } }} />}
     </>
   );
 }

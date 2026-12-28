@@ -17,6 +17,8 @@ export interface Token {
   price_usd: N; mcap_usd: N; liquidity_usd: N; volume_usd: N; swaps: N; /** Buy trades; sells = swaps - buys. */ buys?: N; buyers: N; sellers: N; wallets_complete: B;
   /** Time of the numbers. */ stats_at?: N; /** Loaded because someone opened its address: not one of the new-token finds. Has no wallet counts. */ imported?: boolean | null;
   /** Xscan no longer follows this token. */ archived?: boolean | null;
+  /** Active paid boosts, and when they run out. */ boosts?: N; boost_ends_at?: N;
+  /** Place in the Trending bar, null when not in it. This and the two numbers behind it only come with the feed. */ trending_rank?: N; volume_1h?: N; wallets_1h?: N;
   /** Same-origin PNG path. */ logo?: string | null;
   /** Set by the token's creator, unchecked. */ website?: string | null; twitter?: string | null; telegram?: string | null;
   change_5m: N; change_1h: N; change_6h?: N; /** Every change falls back to the change since the first trade when the token is younger. */ change_24h?: N; quote_symbol?: string | null; spark: number[]; risk: Risk | null; flag: Flag | null;

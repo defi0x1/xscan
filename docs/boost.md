@@ -8,7 +8,7 @@ which uses it to buy back the Xscan token.
 | | DEX Screener | Xscan, first version |
 | --- | --- | --- |
 | Packs | 10 boosts $99, 30 $249, 50 $399 for 12 h; 100 $899, 500 $3,999 for 24 h | $1 a boost: 10 for 12 h, 50 for 24 h, 200 for 24 h |
-| Effect | Multiplies the trending score, number shown next to the token | Own "Boosted" row above the list, ⚡ number next to the token |
+| Effect | Multiplies the trending score, number shown next to the token | The same, in the new Trending bar; ⚡ number next to the token everywhere |
 | Top prize | Golden ticker from 500 active boosts | Golden name from 200 active boosts |
 | Who can be boosted | Not inactive for 24 h, not flagged as risky | At least $1,000 liquidity, not a honeypot, pool not drained |
 | Refunds | None; removed when malicious | None; hidden as soon as the token stops qualifying |
@@ -19,7 +19,21 @@ Sources: docs.dexscreener.com/boosting; prices from listdesk.net and Binance Squ
 ## What a boost never does
 
 It never flags a token, never changes the track record, never changes the order of Real trading, All new or Gainers, and
-never hides a risk warning. Every boosted place is labelled "Boosted".
+never hides a risk warning. The only place it moves a token is the Trending bar, and there it always carries its ⚡ number.
+
+## Trending bar
+
+Replaces the "Moves" strip at the top. It ranks tokens by what happened in the last hour:
+
+    score = ln(1 + volume_1h) * sqrt(wallets_1h) * (1 + min(boosts, 200) / 100)
+
+- Only tokens with at least $1,000 liquidity, not blocked, not a honeypot, not archived, and at least 5 wallets in the hour.
+- The top 10 by score get rank 1 to 10. Boosted tokens that qualify but missed the top 10 follow after them, so a boost
+  buys a place in the bar while the token qualifies, but rank 1 only together with real trading.
+- Tokens over 24 hours old cannot be boosted. The dialog warns before payment when a token has fewer than 5 wallets in
+  the last hour, or turns 24 hours old before the boost ends.
+- 200 boosts triple the score, 50 raise it by half, 10 by a tenth.
+- Without the boost feature the bar works the same, with no boosts in it.
 
 ## Flow
 
@@ -30,8 +44,9 @@ never hides a risk warning. Every boosted place is labelled "Boosted".
 4. The Xscan server reads the event like any other, turns the amount into dollars at that block, and the boost is live a few
    seconds later. Nothing depends on the page staying open.
 
-Rules on the server: boosts = whole dollars paid, with 3% tolerance for price moves; under 10 counts as nothing. 10 to 49
-last 12 h, 50 and more last 24 h. Boosts of several people add up; each expires by itself.
+Rules on the server: boosts = whole dollars paid. A payment up to 3% short of a pack (10, 50, 200) still counts as that pack,
+as the OKB price may move before it lands. Less than the smallest pack counts as nothing. 10 to 49 last 12 h, 50 and more
+last 24 h. Boosts of several people add up; each expires by itself.
 
 ## Buyback
 

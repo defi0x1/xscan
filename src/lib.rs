@@ -1,3 +1,4 @@
+pub mod boost;
 pub mod collector;
 pub mod config;
 pub mod constants;

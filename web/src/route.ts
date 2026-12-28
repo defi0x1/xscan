@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { MOCK } from "./api";
 
-export type Tab = "real" | "new" | "record" | "watch";
-export const TABS: Tab[] = ["real", "new", "record", "watch"];
-export const PATHS: Record<Tab, string> = { real: "/", new: "/new", record: "/record", watch: "/watchlist" };
+export type Tab = "real" | "new" | "record" | "watch" | "boosts";
+export const TABS: Tab[] = ["real", "new", "record", "watch", "boosts"];
+export const PATHS: Record<Tab, string> = { real: "/", new: "/new", record: "/record", watch: "/watchlist", boosts: "/boosts" };
 export const QUERY = MOCK ? location.search : ""; // sample mode survives navigation
 interface Entry { tab?: Tab; inApp?: boolean }
 export interface Route { tab: Tab; open: string | null }

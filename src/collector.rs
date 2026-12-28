@@ -1,6 +1,6 @@
 use crate::{
-    Ctx,
-    constants::quote,
+    Ctx, boost,
+    constants::{T_BOOSTED, TOPICS, quote},
     db::Db,
     events::{Event, decode},
     market,
@@ -113,11 +113,12 @@ async fn next_chunk(
     }
     let to = safe.min(from + CHUNK - 1);
     let now = ctx.rpc.block_timestamp(to).await?;
-    let mut logs = ctx.rpc.logs(from, to).await?;
+    let boost_contract = ctx.cfg.boost_contract.as_deref();
+    let mut logs = ctx.rpc.logs(from, to, &topics(boost_contract)).await?;
     logs.sort_by_key(|l| (l.block, l.log_index));
     let events: Vec<_> = logs
         .into_iter()
-        .filter_map(|l| decode(&l).map(|e| (l, e)))
+        .filter_map(|l| decode(&l).or_else(|| boost::decode(&l, boost_contract?)).map(|e| (l, e)))
         .collect();
     let tokens = ctx.db.with(|c| unknown_tokens(c, &events))?;
     let meta = market::fetch_token_meta(&ctx.rpc, &tokens).await?;
@@ -131,6 +132,10 @@ async fn next_chunk(
         },
         to == safe,
     )))
+}
+
+fn topics(boost_contract: Option<&str>) -> Vec<&'static str> {
+    TOPICS.into_iter().chain(boost_contract.map(|_| T_BOOSTED)).collect()
 }
 
 /// (token, quote, quote_is_0) when exactly one side is a quote.
@@ -334,6 +339,11 @@ pub(crate) fn apply(
                 okb_usd,
             )?;
             Ok(Some(pool.token))
+        }
+        Event::Boosted { token, payer, amount } => {
+            boost::store(tx, log, at, token, payer, *amount, okb_usd)?;
+            // Not "touched": a payment is no reason to look at the token.
+            Ok(None)
         }
     }
 }
@@ -578,6 +588,30 @@ mod tests {
         let before = dump(&db);
         assert!(db.with(|d| store(d, &c, OKB)).unwrap().is_empty());
         assert_eq!(dump(&db), before);
+    }
+
+    /// Payments for tokens of the same chunk leave everything but their own table as it is, and wake nobody.
+    #[test]
+    fn boosts_change_nothing_else() {
+        let (plain, boosted) = (Db::memory(), Db::memory());
+        let mut c = chunk();
+        let touched = plain.with(|d| store(d, &c, OKB)).unwrap();
+        for (i, token) in touched.iter().map(String::as_str).chain(["0xunknown"]).enumerate() {
+            let log = RawLog { log_index: 1_000_000 + i as u64, ..c.events[0].0.clone() };
+            let e = Event::Boosted { token: token.into(), payer: "0xp".into(), amount: U256::from(10u64.pow(19)) };
+            c.events.insert(i * 2, (log, e));
+        }
+        assert_eq!(boosted.with(|d| store(d, &c, OKB)).unwrap(), touched);
+        assert_eq!(dump(&boosted), dump(&plain));
+        let sql = "SELECT COUNT(*), MIN(boosts) FROM boosts";
+        let stored: (i64, i64) = boosted.with(|d| Ok(d.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?)).unwrap();
+        assert_eq!(stored, (7, 1000));
+    }
+
+    #[test]
+    fn asks_for_boosts_only_with_a_contract() {
+        assert_eq!(topics(None), TOPICS);
+        assert_eq!(topics(Some("0xc")), [&TOPICS[..], &[T_BOOSTED]].concat());
     }
 
     /// The price from the pool state must agree with what the swapper paid per token.

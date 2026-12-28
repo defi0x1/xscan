@@ -1,7 +1,9 @@
 import { Search } from "./Search";
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Data, type Limits, MOCK, now, type Token, useClock, useData, useRecord, useWatched } from "./api";
+import { BoostContext, BoostsPage, useBoosts } from "./Boost";
 import { Detail } from "./Detail";
+import { isRanked, Trending } from "./Trending";
 import { fAge, fNum, fPct, fUsd, has, short, trend } from "./format";
 import { arrange, Empty, FeedRow, Head, NEW, REAL, RECORD, Skeleton, type Sort } from "./List";
 import { How, RecordRow, Summary } from "./Record";
@@ -9,8 +11,8 @@ import { entry, PATHS, plainClick, readRoute, type Tab, useMedia, useRoute, useS
 import { type Key, type Lang, LangContext, translate, useT } from "./text";
 import { Avatar, Channels, Icon, isDead, Mark, riskLevel, Tick, Tip, TipLayer } from "./ui";
 
-const NAV: [Tab, Key, "flag" | "spark" | "record" | "star"][] = [["real", "tabReal", "flag"], ["new", "tabNew", "spark"], ["record", "tabRecord", "record"], ["watch", "tabWatch", "star"]];
-const FIRST: Record<Tab, Sort> = { real: ["flaggedAgo", -1], new: ["age", -1], record: ["flagAt", -1], watch: ["age", -1] };
+const NAV: [Tab, Key, "flag" | "spark" | "record" | "star" | "bolt"][] = [["real", "tabReal", "flag"], ["new", "tabNew", "spark"], ["record", "tabRecord", "record"], ["boosts", "tabBoosts", "bolt"], ["watch", "tabWatch", "star"]];
+const FIRST: Record<Tab, Sort> = { real: ["flaggedAgo", -1], new: ["age", -1], record: ["flagAt", -1], watch: ["age", -1], boosts: ["age", -1] };
 
 /* ---------- Filters ---------- */
 interface Filters { liq: number; buyers: number; age: number; risky: boolean; unchecked: boolean }
@@ -129,6 +131,7 @@ export function App() {
   const t = translate[lang], phone = useMedia("(max-width: 859px)"), wide = useMedia("(min-width: 1200px)");
   const [{ tab, open }, go] = useRoute();
   const data = useData(), { feed } = data, { record, failed: recordFailed } = useRecord(tab === "record");
+  const [boosts, reloadBoosts] = useBoosts();
   const watch = useWatched(stars, feed), watched = watch.rows;
   const scroll = useRef<HTMLDivElement>(null);
   const sort = sorts[tab], limits = feed?.limits, rule = ruleOf(limits);
@@ -142,6 +145,8 @@ export function App() {
     go("/t/" + a, { tab: r.tab, inApp: r.open ? !!entry().inApp : true }, !!r.open);
   }, [go]);
   const onClose = useCallback(() => { if (entry().inApp) history.back(); else go(PATHS[readRoute().tab], {}, true); }, [go]);
+  // Without the feature its address is just the home page.
+  useEffect(() => { if (tab === "boosts" && !open && boosts === null) go(PATHS.real, {}, true); }, [tab, open, boosts, go]);
   const wasOpen = useRef<string | null>(null);
   useEffect(() => {
     if (!open && wasOpen.current) document.querySelector<HTMLElement>(`.c-token a[href^="/t/${wasOpen.current}"]`)?.focus({ preventScroll: true });
@@ -223,10 +228,10 @@ export function App() {
   const okb = <span className="okb"><span>OKB</span> <b>{feed && has(feed.okb_usd) ? <Tick n={feed.okb_usd} v={"$" + feed.okb_usd.toFixed(2)} /> : feed ? t("noData") : "–"}</b></span>;
   const searchBox = <Search tokens={all} watched={watched} onOpen={onOpen} />;
   const nav = (
-    <nav className="nav" aria-label={t("views")}>
-      {NAV.map(([k, name, icon]) => (
+    <nav className={"nav" + (boosts ? " five" : "")} aria-label={t("views")}>
+      {NAV.filter(([k]) => k !== "boosts" || boosts).map(([k, name, icon]) => (
         <a key={k} {...link(PATHS[k])} aria-current={k === tab ? "page" : undefined} data-tip={!wide && !phone ? t(name) : undefined}>
-          <Icon name={icon} className={"h-" + k} /><span>{t(name)}</span>{k !== "record" && feed && <b>{k === "real" ? flagged?.length : k === "new" ? all?.length : stars.length || ""}</b>}
+          <Icon name={icon} className={"h-" + k} /><span>{t(name)}</span>{k !== "record" && k !== "boosts" && feed && <b>{k === "real" ? flagged?.length : k === "new" ? all?.length : stars.length || ""}</b>}
         </a>
       ))}
     </nav>
@@ -234,7 +239,7 @@ export function App() {
   const covered = !!open && phone, alive = all?.filter((d) => !isDead(d)) ?? [], followed = alive.length, busy = alive.filter((d) => d.wallets_complete === false).length;
 
   return (
-    <LangContext value={lang}>
+    <LangContext value={lang}><BoostContext value={boosts ?? null}>
       {!phone && (
         <aside className="side">
           <a className="brand" {...link("/")} aria-label="Xscan"><Mark />{wide && <span>Xscan</span>}</a>
@@ -267,17 +272,18 @@ export function App() {
         )}
         <div className="stage">
           <main className={"scroll" + (open ? " under" : "")} ref={scroll} inert={!!open} onScroll={(e) => setAway(e.currentTarget.scrollTop > 120)}>
-            {phone && tab === "record" && <div className="ph-live"><LiveStatus data={data} />{okb}{MOCK && <span className="sample">{t("sample")}</span>}</div>}
+            {phone && (tab === "record" || tab === "boosts") && <div className="ph-live"><LiveStatus data={data} />{okb}{MOCK && <span className="sample">{t("sample")}</span>}</div>}
             <h1 className="sr">{t(NAV.find(([k]) => k === tab)![1])}</h1>
+            {tab === "boosts" ? boosts ? <BoostsPage onOpen={onOpen} reload={reloadBoosts} /> : <Skeleton /> : <>
             {tab !== "record" ? <Stats tokens={all} limits={limits} /> : !!record?.total && <Summary r={record} />}
-            {tab !== "record" && <Activity tokens={all} onOpen={onOpen}>{phone && okb}</Activity>}
+            {tab !== "record" && (all && isRanked(all) ? feedTab && <Trending tokens={all} onOpen={onOpen} covered={!!open} /> : <Activity tokens={all} onOpen={onOpen}>{phone && okb}</Activity>)}
             {tab !== "record" && phone && (
               <div className="tools">
                 {!near && <label className="quick pick"><span className="sr">{t("sortL")}</span><select value={sort[0]} onChange={(e) => setSort(e.target.value as Key, -1)}>
                   {cols.filter((c) => c[2]).map(([k]) => <option key={k} value={k}>{["ch5", "ch1", "ch6", "ch24"].includes(k) ? t("qGain") + " " + t(k) : t(sortName[k] ?? k)}</option>)}
                 </select></label>}
                 {feedTab && <button type="button" className={"quick flt" + (applied ? " set" : "")} onClick={() => { sheet.current?.showModal(); sheet.current?.querySelector("h2")?.focus(); }}><Icon name="filter" />{t("filtersB")}{applied > 0 && <b>{applied}</b>}</button>}
-                <LiveStatus data={data} />{MOCK && <span className="sample">{t("sample")}</span>}
+                <LiveStatus data={data} />{isRanked(all) && !MOCK && okb}{MOCK && <span className="sample">{t("sample")}</span>}
               </div>
             )}
             {tab !== "record" && !phone && (
@@ -327,9 +333,10 @@ export function App() {
               )}
               {hidden > 0 && !!rows?.length && <p className="more">{t("hidden", { n: hidden })} <button type="button" onClick={() => setFilter(NONE)}>{t("showAll")}</button></p>}
             </div>
+            </>}
             {!wide && <Channels />}
           </main>
-          {open && <div className="detail" key={open}><Detail address={open} row={openRow} limits={limits} rule={rule} version={data.version} starred={stars.includes(open)} onStar={onStar} onClose={onClose} /></div>}
+          {open && <div className="detail" key={open}><Detail address={open} row={openRow} limits={limits} rule={rule} version={data.version} starred={stars.includes(open)} onStar={onStar} onClose={onClose} onGo={go} onBoosted={reloadBoosts} /></div>}
         </div>
         {phone && (
           <dialog className="sheet" ref={sheet} aria-label={t("filtersH")} onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
@@ -339,6 +346,6 @@ export function App() {
         {phone && <div className="tabbar" inert={covered}>{nav}</div>}
       </div>
       <TipLayer />
-    </LangContext>
+    </BoostContext></LangContext>
   );
 }

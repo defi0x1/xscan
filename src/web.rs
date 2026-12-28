@@ -1,5 +1,5 @@
 use crate::{
-    Ctx,
+    Ctx, boost,
     constants::NATIVE,
     import::{self, Imports, Status},
     types::{Dex, Risk, Tick},
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     borrow::Cow,
+    collections::HashMap,
     convert::Infallible,
     sync::Arc,
     time::{Duration, Instant},
@@ -54,6 +55,9 @@ struct App {
     latest: watch::Receiver<Latest>,
     tokens: Cache,
     record: Cache,
+    boosts: Cache,
+    /// Where the boost contract sends the money. None without the boost feature.
+    treasury: Option<String>,
     imports: Arc<Imports>,
 }
 
@@ -65,6 +69,11 @@ pub async fn run(ctx: Ctx, ticks: broadcast::Sender<Tick>, imports: Arc<Imports>
     let mut ticks = ticks.subscribe();
     let (tx, latest) = watch::channel(None);
     let listen = ctx.cfg.listen.clone();
+    // Fatal when it fails: nobody may be sent to a contract that does not answer like ours.
+    let treasury = match &ctx.cfg.boost_contract {
+        Some(contract) => Some(boost::read_treasury(&ctx.rpc, contract).await?),
+        None => None,
+    };
     let listener =
         tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("cannot listen on {listen}"))?;
     let forward = async {
@@ -79,12 +88,12 @@ pub async fn run(ctx: Ctx, ticks: broadcast::Sender<Tick>, imports: Arc<Imports>
         }
     };
     tokio::select! {
-        r = axum::serve(listener, router(ctx, latest, imports)) => Ok(r?),
+        r = axum::serve(listener, router(ctx, latest, imports, treasury)) => Ok(r?),
         r = forward => r,
     }
 }
 
-fn router(ctx: Ctx, latest: watch::Receiver<Latest>, imports: Arc<Imports>) -> Router {
+fn router(ctx: Ctx, latest: watch::Receiver<Latest>, imports: Arc<Imports>, treasury: Option<String>) -> Router {
     Router::new()
         .route("/api/tokens", get(tokens))
         .route("/api/tokens/{address}", get(token))
@@ -92,6 +101,7 @@ fn router(ctx: Ctx, latest: watch::Receiver<Latest>, imports: Arc<Imports>) -> R
         .route("/api/import/{address}", get(read_import).post(start_import))
         .route("/api/logo/{address}", get(logo))
         .route("/api/record", get(record))
+        .route("/api/boosts", get(boosts))
         .route("/api/events", get(events))
         .fallback(static_file)
         .layer(middleware::map_response(|mut res: Response| async {
@@ -101,7 +111,15 @@ fn router(ctx: Ctx, latest: watch::Receiver<Latest>, imports: Arc<Imports>) -> R
         }))
         // Leaves /api/events and images alone.
         .layer(tower_http::compression::CompressionLayer::new())
-        .with_state(Arc::new(App { ctx, latest, tokens: Cache::default(), record: Cache::default(), imports }))
+        .with_state(Arc::new(App {
+            ctx,
+            latest,
+            tokens: Cache::default(),
+            record: Cache::default(),
+            boosts: Cache::default(),
+            treasury,
+            imports,
+        }))
 }
 
 enum ApiError {
@@ -236,6 +254,21 @@ struct Row {
     telegram: Option<String>,
     risk: Option<Risk>,
     flag: Option<Flag>,
+    /// Active boosts; 0 while the token does not qualify, see can_be_shown.
+    boosts: i64,
+    boost_ends_at: Option<i64>,
+    // Only in the feed, see add_trending.
+    volume_1h: Option<f64>,
+    wallets_1h: Option<i64>,
+    trending_rank: Option<usize>,
+}
+
+impl Row {
+    /// Whether the token may have boosts and a place in the Trending bar.
+    fn can_be_shown(&self) -> bool {
+        let risky = self.risk.as_ref().is_some_and(|r| [r.honeypot, r.cannot_buy, r.cannot_sell_all].contains(&Some(true)));
+        self.liquidity_usd.is_some_and(|l| l >= DEAD_LIQ) && self.status != "blocked" && !risky && !self.archived
+    }
 }
 
 #[derive(Serialize)]
@@ -277,7 +310,9 @@ SELECT t.address, t.symbol, t.name, t.first_liq_at, t.status, t.risk,
      FROM closes JOIN swaps s ON s.rowid = closes.id
      LIMIT 30)
    SELECT json_group_array(price_usd) FROM
-     (SELECT s.price_usd FROM closes JOIN swaps s ON s.rowid = closes.id ORDER BY s.at)) AS spark
+     (SELECT s.price_usd FROM closes JOIN swaps s ON s.rowid = closes.id ORDER BY s.at)) AS spark,
+  (SELECT TOTAL(boosts) FROM boosts WHERE token = t.address AND ends_at > ?1) AS boosts,
+  (SELECT MAX(ends_at) FROM boosts WHERE token = t.address AND ends_at > ?1) AS boost_ends_at
 FROM tokens t LEFT JOIN stats st ON st.token = t.address LEFT JOIN flags f ON f.token = t.address
   LEFT JOIN profiles pr ON pr.token = t.address
   LEFT JOIN swaps first ON first.rowid =
@@ -295,7 +330,7 @@ fn now_x(price: Option<f64>, liquidity: Option<f64>, flag_price: f64, price_24h:
     if liquidity? < DEAD_LIQ { Some(0.0) } else { Some(price? / flag_price) }
 }
 
-fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
+fn read_row(r: &SqlRow, with_boosts: bool) -> rusqlite::Result<Row> {
     let address: String = r.get("address")?;
     let (price_usd, liquidity_usd) = (r.get("price_usd")?, r.get("liquidity_usd")?);
     let spark: Vec<f64> = serde_json::from_str(&r.get::<_, String>("spark")?).unwrap_or_default();
@@ -322,7 +357,7 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
             })
         }
     };
-    Ok(Row {
+    let mut row = Row {
         stats_at: r.get("stats_at")?,
         archived,
         logo: logo_path(r.get("has_logo")?, &address),
@@ -355,19 +390,63 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
         // Five digits draw the same line; all seventeen would be a third of the feed.
         spark: spark.iter().map(|p| format!("{p:.4e}").parse().unwrap_or(*p)).collect(),
         flag,
-    })
+        boosts: 0,
+        boost_ends_at: None,
+        volume_1h: None,
+        wallets_1h: None,
+        trending_rank: None,
+    };
+    if with_boosts && row.can_be_shown() {
+        row.boosts = r.get::<_, f64>("boosts")? as i64;
+        row.boost_ends_at = r.get("boost_ends_at")?;
+    }
+    Ok(row)
+}
+
+const TRENDING_TOP: usize = 10;
+const TRENDING_MIN_WALLETS: i64 = 5;
+
+fn trending_score(volume_1h: f64, wallets_1h: i64, boosts: i64) -> f64 {
+    volume_1h.ln_1p() * (wallets_1h as f64).sqrt() * (1.0 + boosts.min(200) as f64 / 100.0)
+}
+
+/// Fills in the last hour and the ranks of the Trending bar: the best 10, then the other boosted ones. Leaves the order of `rows` alone.
+fn add_trending(c: &Connection, now: i64, rows: &mut [Row]) -> Result<()> {
+    let mut st = c.prepare_cached(
+        "SELECT token, SUM(usd), COUNT(DISTINCT wallet) FROM swaps WHERE at > ?1 - 3600 AND at <= ?1 GROUP BY token",
+    )?;
+    let hour: HashMap<String, (f64, i64)> =
+        st.query_map([now], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?;
+    let mut ranked = vec![];
+    for row in rows {
+        let (volume, wallets) = hour.get(&row.address).copied().unwrap_or_default();
+        (row.volume_1h, row.wallets_1h) = (Some(volume), Some(wallets));
+        if row.can_be_shown() && wallets >= TRENDING_MIN_WALLETS {
+            ranked.push((trending_score(volume, wallets, row.boosts), row));
+        }
+    }
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let shown = ranked.into_iter().enumerate().filter(|(i, (_, row))| *i < TRENDING_TOP || row.boosts > 0);
+    for (rank, (_, (_, row))) in shown.enumerate() {
+        row.trending_rank = Some(rank + 1);
+    }
+    Ok(())
 }
 
 async fn tokens(State(app): State<Arc<App>>) -> ApiResult<Response> {
     app.cached(&app.tokens, async |latest| {
         let now = now_of(latest);
+        let with_boosts = app.ctx.cfg.boost_contract.is_some();
         let rows = app
             .db(move |c| {
                 let sql = format!(
                     "{ROW_SQL} WHERE st.token IS NOT NULL AND t.first_liq_at >= ?1 - {DAY} ORDER BY t.first_liq_at DESC, t.address"
                 );
                 let mut st = c.prepare_cached(&sql)?;
-                Ok(st.query_map([now], read_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+                let mut rows =
+                    st.query_map([now], |r| read_row(r, with_boosts))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                add_trending(c, now, &mut rows)?;
+                Ok(rows)
             })
             .await?;
         let cfg = &app.ctx.cfg;
@@ -436,10 +515,11 @@ async fn token(State(app): State<Arc<App>>, Path(address): Path<String>) -> ApiR
     if reopen {
         app.imports.start(&address);
     }
+    let with_boosts = app.ctx.cfg.boost_contract.is_some();
     let detail = app
         .db(move |c| {
             let mut st = c.prepare_cached(&format!("{ROW_SQL} WHERE t.address = ?2"))?;
-            let Some(row) = st.query_row((now, &address), read_row).optional()? else { return Ok(None) };
+            let Some(row) = st.query_row((now, &address), |r| read_row(r, with_boosts)).optional()? else { return Ok(None) };
             let mut st =
                 c.prepare_cached("SELECT id, dex, quote FROM pools WHERE token = ?1 ORDER BY created_block, id")?;
             let pools = st
@@ -632,6 +712,73 @@ async fn record(State(app): State<Arc<App>>) -> ApiResult<Response> {
     .await
 }
 
+#[derive(Serialize)]
+struct BoostItem {
+    token: String,
+    symbol: Option<String>,
+    logo: Option<String>,
+    payer: String,
+    usd: f64,
+    boosts: i64,
+    at: i64,
+    ends_at: i64,
+    tx: String,
+}
+
+async fn boosts(State(app): State<Arc<App>>) -> ApiResult<Response> {
+    let (Some(contract), Some(treasury)) = (&app.ctx.cfg.boost_contract, &app.treasury) else {
+        return Ok(Json(json!({ "enabled": false })).into_response());
+    };
+    app.cached(&app.boosts, async |_| {
+        let (count, usd, okb, recent) = app
+            .db(|c| {
+                let (count, usd, okb): (i64, f64, f64) = c.query_row(
+                    "SELECT COUNT(*), TOTAL(usd), TOTAL(CAST(amount AS REAL)) / 1e18 FROM boosts",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+                // Without the payments that bought nothing: 20 of a few cents would push all others out.
+                let mut st = c.prepare_cached(
+                    "SELECT b.token, t.symbol, pr.logo IS NOT NULL, b.payer, b.usd, b.boosts, b.at, b.ends_at, b.tx
+                     FROM boosts b LEFT JOIN tokens t ON t.address = b.token LEFT JOIN profiles pr ON pr.token = b.token
+                     WHERE b.boosts > 0 ORDER BY b.block DESC, b.log_index DESC LIMIT 20",
+                )?;
+                let recent = st.query_map([], |r| {
+                    let token: String = r.get(0)?;
+                    Ok(BoostItem {
+                        symbol: r.get::<_, Option<String>>(1)?.map(|s| clean_or_address(&s, &token)),
+                        logo: logo_path(r.get(2)?, &token),
+                        token,
+                        payer: r.get(3)?,
+                        usd: r.get(4)?,
+                        boosts: r.get(5)?,
+                        at: r.get(6)?,
+                        ends_at: r.get(7)?,
+                        tx: r.get(8)?,
+                    })
+                })?;
+                Ok((count, usd, okb, recent.collect::<rusqlite::Result<Vec<_>>>()?))
+            })
+            .await?;
+        let pack = |boosts: i64| json!({ "boosts": boosts, "usd": boosts, "hours": boost::hours(boosts) });
+        Ok(serde_json::to_vec(&json!({
+            "enabled": true,
+            "contract": contract,
+            "treasury": treasury,
+            "chain_id": 196,
+            "okb_usd": Some(*app.ctx.okb_usd.borrow()).filter(|p| *p > 0.0),
+            "usd_per_boost": 1,
+            "packs": boost::PACKS.map(pack),
+            "golden_from": 200,
+            "total_usd": usd,
+            "total_okb": okb,
+            "count": count,
+            "recent": recent,
+        }))?)
+    })
+    .await
+}
+
 /// A watch channel holds only the newest tick, so a slow client skips ticks instead of falling behind.
 async fn events(State(app): State<Arc<App>>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let ticks = WatchStream::from_changes(app.latest.clone()).filter_map(|latest| {
@@ -701,8 +848,14 @@ mod tests {
         _okb: watch::Sender<f64>,
     }
 
+    const CONTRACT: &str = "0xcccccccccccccccccccccccccccccccccccccccc";
+
     /// The router on a real socket, after a tick at NOW.
     async fn server() -> Server {
+        server_with(None).await
+    }
+
+    async fn server_with(boost_contract: Option<&str>) -> Server {
         let cfg = Config {
             rpc_urls: vec![],
             db_path: String::new(),
@@ -714,14 +867,16 @@ mod tests {
             backfill_blocks: 0,
             watch_liq: 1_000.0,
             listen: String::new(),
+            boost_contract: boost_contract.map(str::to_string),
         };
+        let treasury = boost_contract.map(|_| "0xsafe".to_string());
         let db = Db::memory();
         let (okb, okb_usd) = watch::channel(50.0);
         let (tick, latest) = watch::channel(Some((100, NOW)));
         let ctx = Ctx { cfg: Arc::new(cfg), db: db.clone(), rpc: Rpc::new(vec!["http://unused".into()]), okb_usd };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router(ctx, latest, Arc::default())).await });
+        tokio::spawn(async move { axum::serve(listener, router(ctx, latest, Arc::default(), treasury)).await });
         Server { url, db, tick, _okb: okb }
     }
 
@@ -754,6 +909,26 @@ mod tests {
                 "INSERT INTO swaps VALUES (?1, ?2, ?3, ?3, ?4, ?5, 1, 10, ?6, NULL, NULL, NULL)",
                 params![format!("tx{pool}{at}"), log_index, at, pool, address, price],
             );
+        }
+        /// Pays `usd` at `at`, for 24 h.
+        fn boost(&self, token: &str, at: i64, usd: i64) {
+            let enough = usd >= 10;
+            self.exec(
+                "INSERT INTO boosts VALUES ((SELECT 'b' || COUNT(*) FROM boosts), 0, ?2, ?2, ?1, '0xpayer', '500000000000000000', ?3, ?4, ?5)",
+                params![token, at, usd, if enough { usd } else { 0 }, enough.then_some(at + DAY)],
+            );
+        }
+        /// `wallets` buyers in the last hour, $10 each.
+        fn traders(&self, address: &str, wallets: i64) {
+            for i in 0..wallets {
+                self.exec(
+                    "INSERT INTO swaps VALUES (?1, ?2, 1, ?3, ?4, ?1, 1, 10, 1, ?5, NULL, NULL)",
+                    params![address, 1000 + i, NOW - 60, format!("main{address}"), format!("w{i}")],
+                );
+            }
+        }
+        fn next_tick(&self) {
+            self.tick.send_modify(|t| *t = t.map(|(b, n)| (b + 1, n)));
         }
         fn flag(&self, address: &str, at: i64, peak: f64, price_24h: Option<f64>) {
             self.exec(
@@ -800,12 +975,207 @@ mod tests {
                 "swaps": 9, "buyers": 4, "sellers": 3, "wallets_complete": false,
                 "stats_at": 0, "archived": false, "logo": null, "website": null, "twitter": null, "telegram": null, "buys": 5, "quote_symbol": null, "change_6h": 300.0, "change_24h": 300.0, "change_5m": 100.0, "change_1h": 300.0, "spark": [1.0, 2.0, 4.0], "risk": risk,
                 "flag": { "at": NOW - 100, "price_usd": 2.0, "mcap_usd": 4000.0, "peak_x": 3.0, "now_x": 2.0, "x_24h": null },
+                "boosts": 0, "boost_ends_at": null, "volume_1h": 40.0, "wallets_1h": 0, "trending_rank": null,
             })
         );
         for key in ["change_5m", "change_1h", "risk", "flag"] {
             assert_eq!(rows[0][key], Value::Null, "{key}");
         }
         assert_eq!(rows[0]["spark"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn boosts_add_up_and_expire_one_by_one() {
+        let s = server_with(Some(CONTRACT)).await;
+        s.token(A, "AAA", NOW - 60);
+        s.stats(A, 1.0, 1_000.0);
+        s.boost(A, NOW - DAY, 500); // ends right now
+        s.boost(A, NOW - 100, 10);
+        s.boost(A, NOW - 50, 60);
+        s.boost(A, NOW - 10, 9);
+        s.boost(B, NOW, 200);
+        let boosts = async || {
+            let feed = s.json("/api/tokens").await["tokens"][0].clone();
+            let page = s.json(&format!("/api/tokens/{A}")).await;
+            assert_eq!((&feed["boosts"], &feed["boost_ends_at"]), (&page["boosts"], &page["boost_ends_at"]));
+            (feed["boosts"].as_i64().unwrap(), feed["boost_ends_at"].as_i64())
+        };
+        assert_eq!(boosts().await, (70, Some(NOW - 50 + DAY)));
+
+        for (hide, show) in [
+            ("UPDATE stats SET liquidity_usd = 999", "UPDATE stats SET liquidity_usd = 1000"),
+            ("UPDATE tokens SET status = 'blocked'", "UPDATE tokens SET status = 'flagged'"),
+            ("UPDATE tokens SET risk = '{\"honeypot\":true}'", "UPDATE tokens SET risk = '{\"honeypot\":false}'"),
+            ("UPDATE tokens SET risk = '{\"cannot_buy\":true}'", "UPDATE tokens SET risk = NULL"),
+            ("UPDATE tokens SET risk = '{\"cannot_sell_all\":true}'", "UPDATE tokens SET risk = '{\"mintable\":true}'"),
+        ] {
+            s.exec(hide, []);
+            s.next_tick();
+            assert_eq!(boosts().await, (0, None), "{hide}");
+            s.exec(show, []);
+            s.next_tick();
+            assert_eq!(boosts().await.0, 70, "{show}");
+        }
+        s.exec("UPDATE tokens SET first_liq_at = ?1", [NOW - DAY - 1]);
+        let v = s.json(&format!("/api/tokens/{A}")).await;
+        assert_eq!((&v["archived"], &v["boosts"]), (&json!(true), &json!(0)));
+    }
+
+    #[tokio::test]
+    async fn boosts_page() {
+        let s = server_with(Some(CONTRACT)).await;
+        let v = s.json("/api/boosts").await;
+        assert_eq!(
+            v,
+            json!({
+                "enabled": true, "contract": CONTRACT, "treasury": "0xsafe", "chain_id": 196, "okb_usd": 50.0, "usd_per_boost": 1,
+                "packs": [{ "boosts": 10, "usd": 10, "hours": 12 }, { "boosts": 50, "usd": 50, "hours": 24 }, { "boosts": 200, "usd": 200, "hours": 24 }],
+                "golden_from": 200, "total_usd": 0.0, "total_okb": 0.0, "count": 0, "recent": [],
+            })
+        );
+        s.token(A, "A\u{202e}AA", NOW - 60);
+        (0..20).for_each(|i| s.boost(A, NOW - 100 + i, 10));
+        s.boost(B, NOW - 50, 25);
+        s.boost(A, NOW - 40, 3);
+        assert_eq!(s.json("/api/boosts").await["count"], 0, "cached until the next tick");
+        s.next_tick();
+        let v = s.json("/api/boosts").await;
+        assert_eq!((&v["count"], &v["total_usd"], &v["total_okb"]), (&json!(22), &json!(228.0), &json!(11.0)));
+        let recent = v["recent"].as_array().unwrap();
+        assert_eq!(recent.len(), 20);
+        assert_eq!(
+            recent[0],
+            json!({ "token": B, "symbol": null, "logo": null, "payer": "0xpayer", "usd": 25.0, "boosts": 25, "at": NOW - 50, "ends_at": NOW - 50 + DAY, "tx": "b20" })
+        );
+        assert_eq!((&recent[1]["symbol"], &recent[1]["tx"]), (&json!("AAA"), &json!("b19")));
+    }
+
+    /// Whatever is still in the table from when the feature was on.
+    #[tokio::test]
+    async fn no_boosts_without_a_contract() {
+        let s = server().await;
+        s.token(A, "AAA", NOW - 60);
+        s.stats(A, 1.0, 5_000.0);
+        s.boost(A, NOW, 200);
+        assert_eq!(s.json("/api/boosts").await, json!({ "enabled": false }));
+        assert_eq!(s.json("/api/tokens").await["tokens"][0]["boosts"], 0);
+        assert_eq!(s.json(&format!("/api/tokens/{A}")).await["boost_ends_at"], Value::Null);
+    }
+
+    #[test]
+    fn trending_score_formula() {
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+        let plain = (1001f64).ln() * 3.0;
+        close(trending_score(1000.0, 9, 0), plain);
+        close(trending_score(1000.0, 9, 10), plain * 1.1);
+        close(trending_score(1000.0, 9, 50), plain * 1.5);
+        close(trending_score(1000.0, 9, 200), plain * 3.0);
+        close(trending_score(1000.0, 9, 5000), plain * 3.0);
+        close(trending_score(0.0, 9, 200), 0.0);
+    }
+
+    fn address(i: i64) -> String {
+        format!("0x{i:040}")
+    }
+
+    /// (address, rank) in the order of the feed.
+    async fn ranks(s: &Server) -> Vec<(String, Option<u64>)> {
+        let v = s.json("/api/tokens").await;
+        let row = |r: &Value| (r["address"].as_str().unwrap().to_string(), r["trending_rank"].as_u64());
+        v["tokens"].as_array().unwrap().iter().map(row).collect()
+    }
+
+    /// Tokens 1 to 14, the oldest first, each with more traders than the one before it.
+    async fn market(boost_contract: Option<&str>) -> Server {
+        let s = server_with(boost_contract).await;
+        for i in 1..=14 {
+            s.token(&address(i), "T", NOW - 1000 + i);
+            s.stats(&address(i), 1.0, 5_000.0);
+            s.traders(&address(i), 5 + i);
+        }
+        s
+    }
+
+    #[tokio::test]
+    async fn boosted_tokens_follow_after_the_top_10() {
+        for contract in [None, Some(CONTRACT)] {
+            let s = market(contract).await;
+            let rank = |i: i64| (15 - i <= 10).then_some(15 - i as u64);
+            let plain: Vec<_> = (1..=14).rev().map(|i| (address(i), rank(i))).collect();
+            assert_eq!(ranks(&s).await, plain);
+            if contract.is_none() {
+                continue;
+            }
+            // Not enough for the top 10, for either of them.
+            s.boost(&address(1), NOW, 10);
+            s.boost(&address(2), NOW, 10);
+            s.next_tick();
+            let after = ranks(&s).await;
+            assert_eq!(after[..12], plain[..12]);
+            assert_eq!(after[12..], [(address(2), Some(11)), (address(1), Some(12))]);
+            // Triples the score: first place, and the last of the ten drops out.
+            s.boost(&address(3), NOW, 200);
+            s.next_tick();
+            let after = ranks(&s).await;
+            assert!(after.iter().map(|r| &r.0).eq(plain.iter().map(|r| &r.0)), "same order in the feed");
+            let of = |i: i64| after[14 - i as usize].1;
+            assert_eq!((of(3), of(14), of(6), of(5)), (Some(1), Some(2), Some(10), None));
+            assert_eq!((of(2), of(1)), (Some(11), Some(12)));
+        }
+    }
+
+    #[tokio::test]
+    async fn who_may_be_in_the_trending_bar() {
+        let s = market(Some(CONTRACT)).await;
+        let top = address(14);
+        s.boost(&top, NOW, 200);
+        let rank = async || {
+            s.next_tick();
+            ranks(&s).await.into_iter().find(|r| r.0 == top).unwrap().1
+        };
+        assert_eq!(rank().await, Some(1));
+        for (hide, show) in [
+            ("UPDATE stats SET liquidity_usd = 999 WHERE token = ?1", "UPDATE stats SET liquidity_usd = 1000 WHERE token = ?1"),
+            ("UPDATE tokens SET status = 'blocked' WHERE address = ?1", "UPDATE tokens SET status = 'watching' WHERE address = ?1"),
+            ("UPDATE tokens SET risk = '{\"honeypot\":true}' WHERE address = ?1", "UPDATE tokens SET risk = NULL WHERE address = ?1"),
+            // Four known wallets; the others have not been looked up.
+            ("UPDATE swaps SET wallet = NULL WHERE token = ?1 AND log_index > 1003", "UPDATE swaps SET wallet = log_index WHERE token = ?1"),
+            ("UPDATE swaps SET at = at - 3540 WHERE token = ?1", "UPDATE swaps SET at = at + 1 WHERE token = ?1"),
+        ] {
+            s.exec(hide, [&top]);
+            assert_eq!(rank().await, None, "{hide}");
+            s.exec(show, [&top]);
+            assert_eq!(rank().await, Some(1), "{show}");
+        }
+        let v = s.json("/api/tokens").await;
+        assert_eq!((&v["tokens"][0]["volume_1h"], &v["tokens"][0]["wallets_1h"]), (&json!(190.0), &json!(19)));
+        assert_eq!(s.json(&format!("/api/tokens/{top}")).await["trending_rank"], Value::Null);
+    }
+
+    /// All a boost may change in the API are the boost fields and the trending rank.
+    #[tokio::test]
+    async fn boosts_change_no_list_and_no_record() {
+        let s = market(Some(CONTRACT)).await;
+        s.flag(&address(4), NOW - 100, 6.0, None);
+        s.flag(&address(9), NOW - 200, 6.0, None);
+        let read = async || {
+            let mut feed = s.json("/api/tokens").await;
+            for row in feed["tokens"].as_array_mut().unwrap() {
+                for key in ["boosts", "boost_ends_at", "trending_rank"] {
+                    row.as_object_mut().unwrap().remove(key).unwrap();
+                }
+            }
+            feed["lag_secs"] = Value::Null; // wall clock
+            feed["block"] = Value::Null;
+            (feed, s.json("/api/record").await)
+        };
+        let before = read().await;
+        for i in [1, 4, 7] {
+            s.boost(&address(i), NOW, 1000);
+        }
+        s.next_tick();
+        assert_eq!(s.json("/api/tokens").await["tokens"][13]["boosts"], 1000);
+        assert_eq!(read().await, before);
     }
 
     #[tokio::test]

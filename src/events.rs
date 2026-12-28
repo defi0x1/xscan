@@ -31,6 +31,12 @@ pub enum Event {
         amount1: I256,
         sqrt_price: Option<U256>,
     },
+    /// A payment to our own contract. Only boost::decode makes it, never `decode`.
+    Boosted {
+        token: String,
+        payer: String,
+        amount: U256,
+    },
 }
 
 /// None for unknown topics, malformed data, or a creation/V4 event from an untrusted address.

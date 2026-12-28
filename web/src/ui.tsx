@@ -11,6 +11,7 @@ const PATH = {
   record: "M1.5 14.5h13M3.5 12V8M8 12V2.5M12.5 12V5.5",
   star: "M8 1.6l1.95 4.1 4.45.6-3.25 3.1.8 4.45L8 11.7l-3.95 2.15.8-4.45L1.6 6.3l4.45-.6z",
   search: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.8 10.8 14.5 14.5",
+  bolt: "M9.5 1 3 9h4l-1 6 6.5-8H8.5z",
   out: "M6 3.5H3v9.5h9.5V10M9 2.5h4.5V7M13.2 2.8 7.5 8.5",
   copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3",
   filter: "M2 4.5h12M4.5 8h7M7 11.5h2",
@@ -27,7 +28,7 @@ const PATH = {
   up: "M8 13.5v-11M3.5 7 8 2.5 12.5 7",
   clock: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 4.5V8l2.5 1.5",
 } as const;
-const FILLED = new Set<string>(["flag", "spark"]);
+const FILLED = new Set<string>(["flag", "spark", "bolt"]);
 export const Icon = ({ name, className = "" }: { name: keyof typeof PATH; className?: string }) => (
   <svg className={"ic " + (FILLED.has(name) ? "" : "ln ") + className} viewBox="0 0 16 16" aria-hidden="true"><path d={PATH[name]} /></svg>
 );
@@ -74,7 +75,7 @@ export function Tick({ n, v }: { n: number | null | undefined; v: string }) {
   return <span className="val">{v}{move.current.dir && <i key={move.current.count} className={"tint" + move.current.dir} aria-hidden="true" />}</span>;
 }
 
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
+export const calm = matchMedia("(prefers-reduced-motion: reduce)");
 /** Closes of the last minutes with trades, coloured by direction. The newest point slides to its new value. */
 export function Spark({ points }: { points: number[] }) {
   const line = useRef<SVGPolylineElement>(null), dot = useRef<SVGPathElement>(null), last = points.at(-1), from = useRef(last);

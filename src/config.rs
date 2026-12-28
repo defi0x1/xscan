@@ -1,3 +1,4 @@
+use alloy_primitives::Address;
 use anyhow::{Context, Result};
 use std::env;
 
@@ -11,11 +12,19 @@ pub struct Config {
     /// Tokens below this liquidity get no wallet lookups and no risk check.
     pub watch_liq: f64,
     pub listen: String,
+    /// The deployed XscanBoost, lowercase. None = no boost feature.
+    pub boost_contract: Option<String>,
 }
 
 fn var(k: &str) -> Option<String> { env::var(k).ok().filter(|v| !v.trim().is_empty()) }
 fn num<T: std::str::FromStr>(k: &str, d: T) -> Result<T> {
     match var(k) { None => Ok(d), Some(v) => v.trim().parse().ok().with_context(|| format!("{k} is not a valid number")) }
+}
+
+fn address(k: &str) -> Result<Option<String>> {
+    let Some(v) = var(k) else { return Ok(None) };
+    let a = v.trim().parse::<Address>().ok().filter(|a| !a.is_zero()).with_context(|| format!("{k} is not a valid address"))?;
+    Ok(Some(format!("{a:#x}")))
 }
 
 impl Config {
@@ -28,6 +37,7 @@ impl Config {
             min_liq: num("MIN_LIQ", 10_000.0)?, min_buyers: num("MIN_BUYERS", 40)?, min_sellers: num("MIN_SELLERS", 10)?,
             max_age_h: num("MAX_AGE_H", 6.0)?, backfill_blocks: num("BACKFILL_BLOCKS", 86_400)?,
             watch_liq: num("WATCH_LIQ", 1_000.0)?, listen: var("LISTEN").unwrap_or("127.0.0.1:8090".into()),
+            boost_contract: address("BOOST_CONTRACT")?,
         })
     }
 }

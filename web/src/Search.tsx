@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type Token, usePolled } from "./api";
+import { Bolt } from "./Boost";
 import { fPct, fUsd, short, trend, usdPrice } from "./format";
 import { useSaved } from "./route";
 import { useT } from "./text";
@@ -98,7 +99,7 @@ export function Search({ tokens, watched, onOpen }: { tokens?: Token[]; watched:
             className="xs-hit" onClick={() => open(d)} onMouseMove={() => select(d.address)}>
             <Avatar d={d} />
             <div className="xs-name">
-              <div><b>{d.symbol || short(d.address)}</b>{d.quote_symbol && <small>/{d.quote_symbol}</small>}{d.flag && <Icon name="flag" className="flag" />}</div>
+              <div><b>{d.symbol || short(d.address)}</b>{d.quote_symbol && <small>/{d.quote_symbol}</small>}{d.flag && <Icon name="flag" className="flag" />}<Bolt n={d.boosts} /></div>
               <span title={d.address}>{short(d.address)} · {d.name || d.dex}</span>
             </div>
             <div className="xs-vol"><b>{fUsd(d.volume_usd)}</b><span>{t("vol")}</span></div>

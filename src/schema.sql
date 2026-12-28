@@ -58,3 +58,14 @@ CREATE TABLE IF NOT EXISTS profiles (
   logo BLOB,                            -- PNG, at most 96 px
   website TEXT, twitter TEXT, telegram TEXT
 );
+-- Payments to the boost contract, all of them, also for unknown tokens. Read only by the API.
+CREATE TABLE IF NOT EXISTS boosts (
+  tx TEXT NOT NULL, log_index INTEGER NOT NULL, block INTEGER NOT NULL, at INTEGER NOT NULL,
+  token TEXT NOT NULL, payer TEXT NOT NULL,
+  amount TEXT NOT NULL,                 -- raw OKB (18 decimals), decimal string
+  usd REAL NOT NULL,                    -- at the OKB price when it was read
+  boosts INTEGER NOT NULL,              -- 0 when the payment was too small
+  ends_at INTEGER,                      -- NULL when boosts = 0
+  PRIMARY KEY (tx, log_index)
+);
+CREATE INDEX IF NOT EXISTS boosts_token ON boosts(token, ends_at);

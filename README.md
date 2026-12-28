@@ -32,7 +32,14 @@ Environment variables, all optional. The app does not read `.env` itself: `set -
 | `MAX_AGE_H` | `6` | Oldest token, in hours, that can be flagged |
 | `WATCH_LIQ` | `1000` | Below this liquidity in USD a token gets no wallet lookups and no risk check |
 | `BACKFILL_BLOCKS` | `86400` | Blocks to read back on a fresh database (1 block = 1 second) |
+| `BOOST_CONTRACT` | none | Address of the deployed [boost contract](contracts/README.md); without it there is no boost feature. The server does not start when the address is wrong |
 | `RUST_LOG` | `info` | Log level |
+
+## Boosts on your own machine
+
+`./scripts/boost-local.sh` starts a local copy of X Layer, the boost contract and the server on http://127.0.0.1:8095, and
+boosts three real tokens with test money. Ctrl-C stops everything. Give it an existing database for a full feed:
+`./scripts/boost-local.sh xscan.db` works on a copy. It needs [Foundry](https://getfoundry.sh) and `jq`.
 
 ## Tune the limits before launch
 

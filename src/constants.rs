@@ -14,6 +14,8 @@ pub const T_V2_SWAP: &str = "0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e
 pub const T_V2_SYNC: &str = "0x1c411e9a96e071241c2f21f7726b17ae89e3cab4c78be50e062b03a9fffbbad1";
 pub const T_V3_SWAP: &str = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67";
 pub const T_V4_SWAP: &str = "0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f";
+/// Of our own contract, contracts/src/XscanBoost.sol. Asked for only when BOOST_CONTRACT is set, so not part of TOPICS.
+pub const T_BOOSTED: &str = "0x5bc277f123189e58865edca1ddf0e9c8a4252cf0d97cdc8bbd84d6278655124e";
 pub const TOPICS: [&str; 8] = [
     T_V2_PAIR_CREATED, T_V3_POOL_CREATED, T_V4_INITIALIZE, T_V4_MODIFY,
     T_V2_SWAP, T_V2_SYNC, T_V3_SWAP, T_V4_SWAP,

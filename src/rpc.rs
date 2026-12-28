@@ -100,8 +100,8 @@ impl Rpc {
     }
 
     /// Inclusive range, at most 100 blocks.
-    pub async fn logs(&self, from: u64, to: u64) -> Result<Vec<RawLog>> {
-        let filter = json!([{ "fromBlock": format!("{from:#x}"), "toBlock": format!("{to:#x}"), "topics": [TOPICS] }]);
+    pub async fn logs(&self, from: u64, to: u64, topics: &[&str]) -> Result<Vec<RawLog>> {
+        let filter = json!([{ "fromBlock": format!("{from:#x}"), "toBlock": format!("{to:#x}"), "topics": [topics] }]);
         parse_logs(&self.call("eth_getLogs", filter).await?)
     }
 

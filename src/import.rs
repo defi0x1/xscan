@@ -780,6 +780,7 @@ mod tests {
             let db = Db::open(path.to_str().unwrap()).unwrap();
             let sql = "SELECT COUNT(*) FROM tokens WHERE viewed_at IS NULL AND gap_from IS NULL AND gap_to IS NULL";
             assert_eq!(db.with(|c| Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?)).unwrap(), 1);
+            db.with(|c| Ok(c.prepare("SELECT tx FROM boosts").map(|_| ())?)).unwrap();
         }
         for end in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{end}", path.display()));

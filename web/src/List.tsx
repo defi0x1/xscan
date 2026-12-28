@@ -1,4 +1,5 @@
 import { memo, type MouseEvent, type ReactNode } from "react";
+import { Bolt, useGold } from "./Boost";
 import { type Limits, now, type RecordItem, type Token, useClock } from "./api";
 import { dayClock, fAge, fLong, fNum, fPct, fUsd, fX, has, type Num, short, trend, usdPrice } from "./format";
 import { plainClick, QUERY } from "./route";
@@ -58,13 +59,14 @@ export function Row({ d, className = "", n, starred, onOpen, onStar, children }:
     </div>
   );
 }
-export function TokenCell({ d, quote, dex, flagged, fresh, archived, asked }: { d: { address: string; symbol: string; name: string; logo?: string | null }; quote?: string | null; dex?: string | null; flagged?: boolean; fresh?: boolean; archived?: string; asked?: boolean }) {
-  const t = useT();
+export function TokenCell({ d, quote, dex, flagged, fresh, archived, asked }: { d: { address: string; symbol: string; name: string; logo?: string | null; boosts?: number | null }; quote?: string | null; dex?: string | null; flagged?: boolean; fresh?: boolean; archived?: string; asked?: boolean }) {
+  const t = useT(), gold = useGold(d.boosts);
   return (
     <div role="cell" className="c-token">
       <Avatar d={d} />
       {flagged && <Icon name="flag" className="flag" />}
-      <a href={"/t/" + d.address + QUERY} data-tip={d.name !== d.symbol ? d.name : undefined}>{d.symbol || short(d.address)}</a>
+      <a className={gold} href={"/t/" + d.address + QUERY} data-tip={d.name !== d.symbol ? d.name : undefined}>{d.symbol || short(d.address)}</a>
+      <Bolt n={d.boosts} />
       {quote && <span className="quote">/{quote}</span>}
       {d.name !== d.symbol && <span className="name">{d.name}</span>}
       {asked && <span className="old" data-tip={t("askedP")}>{t("askedS")}</span>}

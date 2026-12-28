@@ -22,7 +22,7 @@ pub async fn run(ctx: Ctx, mut ticks: broadcast::Receiver<Tick>) -> Result<()> {
     }
 }
 
-async fn on_tick(ctx: &Ctx, now: i64) -> Result<()> {
+pub(crate) async fn on_tick(ctx: &Ctx, now: i64) -> Result<()> {
     for flag in open_flags(&ctx.db)? {
         if !flag.is_due(&ctx.db, now)? {
             continue;

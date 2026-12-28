@@ -555,6 +555,46 @@ mod tests {
         assert_eq!(status(&ctx, "t"), "flagged");
     }
 
+    /// The same two tokens with and without 1,000 boosts each: one that gets flagged, one that is a wallet short.
+    #[tokio::test]
+    async fn boosts_change_no_stats_flags_or_record() {
+        let mut results = vec![];
+        for boosted in [false, true] {
+            let ctx = ctx();
+            for (token, buyers) in [("good", 40), ("short", 39)] {
+                add_token(&ctx, token, 3600);
+                add_wallets(&ctx, token, buyers, 10);
+                if boosted {
+                    let sql = "INSERT INTO boosts VALUES (?1, 0, 1, ?2, ?1, 'p', '1', 1000, 1000, ?2 + 86400)";
+                    ctx.db.with(|c| Ok(c.execute(sql, params![token, NOW - 60])?)).unwrap();
+                }
+                tick(&ctx, token, NOW).await;
+            }
+            assert_eq!((status(&ctx, "good").as_str(), status(&ctx, "short").as_str()), ("flagged", "watching"));
+            let mut rows = vec![];
+            for now in [NOW + 120, NOW + 86_401] {
+                crate::tracker::on_tick(&ctx, now).await.unwrap();
+                for table in ["tokens", "stats", "flags"] {
+                    ctx.db
+                        .with(|c| {
+                            let mut st = c.prepare(&format!("SELECT * FROM {table} ORDER BY 1"))?;
+                            let columns = st.column_count();
+                            let mut found = st.query([])?;
+                            while let Some(r) = found.next()? {
+                                for i in 0..columns {
+                                    rows.push(format!("{:?}", r.get_ref(i)?));
+                                }
+                            }
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+            }
+            results.push(rows);
+        }
+        assert_eq!(results[0], results[1]);
+    }
+
     #[tokio::test]
     async fn not_enough_wallets() {
         let ctx = ctx();

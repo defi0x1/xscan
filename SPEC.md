@@ -56,6 +56,26 @@ For each non-final flag, on each tick:
 now_x is null once final: the price is no longer followed. Stats of a flagged token stay fresh until then.
 reached 2x = peak >= 2x; lost 90 = 24 h value <= 0.1x; medians and rates only over final flags.
 
+## Boosts (docs/boost.md, contracts/)
+Only with BOOST_CONTRACT; without it the log query is as before, GET /api/boosts says { enabled: false } and no row has boosts.
+- The collector also asks for `Boosted(token, payer, amount)` and accepts it only from that address. Every payment goes into `boosts` in the
+  transaction of its chunk, also for unknown tokens. The token does not count as touched.
+- usd = amount at the collector's OKB price when it reads the event. Accepted approximation: after downtime or in a backfill that is
+  the current price, not the one of the block. `at` is the block time, so a boost read late ends when it should.
+- boosts = floor(usd), but a payment up to 3% short of a pack (10, 50, 200) counts as that pack. Below the smallest pack 0. ends_at = at + 12 h below 50, + 24 h from 50, NULL for 0.
+- Active = ends_at after now. Row.boosts is their sum, Row.boost_ends_at the latest end. Both are 0 / null while the token does not
+  qualify: liquidity under $1,000 or unknown, status 'blocked', risk honeypot / cannot_buy / cannot_sell_all true, or archived.
+- Nothing but the API reads `boosts`: no influence on stats, flags, tracker, record or the order of any list. Only trending_rank uses it.
+- At start the server reads treasury() from the contract and stops when that fails.
+- A fresh database knows only the payments within its backfill, so the totals start again.
+
+## Trending bar
+Computed with the feed, once per tick; works without boosts too. Over the last hour, all pools of a token:
+volume_1h = sum of swaps.usd, wallets_1h = distinct known swaps.wallet.
+score = ln(1 + volume_1h) * sqrt(wallets_1h) * (1 + min(boosts, 200) / 100)
+Only tokens of the feed that qualify as above and have wallets_1h >= 5. The best 10 get trending_rank 1 to 10; the other boosted ones
+follow from 11. The order of `tokens` stays newest first.
+
 ## Import (tokens asked for by address, import.rs)
 One worker, one import at a time; at most 10 queued and 60 started an hour, else "busy"; 15 RPC calls/s inside the shared limit.
 1. Pools: the factory lookups of the filter's age check, as of the cursor. Metadata as in the collector.
@@ -77,7 +97,8 @@ GET /api/tokens -> { now, block, lag_secs, okb_usd, limits:{min_liq,min_buyers,m
         swaps, buys, buyers, sellers, wallets_complete (these three null when imported), quote_symbol, change_5m, change_1h, change_6h, change_24h (percent; since the first trade when the token is younger;
           imported: null until the loaded history covers the period, 24 h from the oldest stored trade once the import is complete),
         spark:[up to 30 numbers, minute closes, oldest first], risk: Risk|null,
-        flag: { at, price_usd, mcap_usd, peak_x, now_x, x_24h (null until final) } | null }
+        flag: { at, price_usd, mcap_usd, peak_x, now_x, x_24h (null until final) } | null,
+        boosts (0 = none), boost_ends_at, volume_1h, wallets_1h, trending_rank (1 to n, or null; these three only in the feed, null for a single token) }
 GET /api/tokens/{address} -> Row + { pools:[{id,dex,quote_symbol}], trades:[{at,is_buy,usd,price_usd,wallet,tx}] (last 50) }; 404 if unknown
 POST /api/import/{address} -> { state, progress (0..1 or null) }: starts an import or returns its state. GET only reads.
   state: queued | importing | ready (also for any token with numbers here) | not_found (no contract, or no usable ERC-20 metadata) |
@@ -87,6 +108,10 @@ GET /api/tokens/{address}/candles?tf=60|300|900|3600|14400 -> [{ time, open, hig
 GET /api/logo/{address} -> PNG up to 96 px, or 404
 GET /api/record -> { total, final_count, reached_2x, median_peak_x, median_24h_x, lost_90 (rates null when final_count = 0),
         items:[{ address, logo, symbol, name, at, mcap_usd, peak_x, now_x, x_24h }] } newest first, all flags incl. dead ones
+GET /api/boosts -> { enabled: false } without BOOST_CONTRACT, else { enabled: true, contract, treasury, chain_id, okb_usd, usd_per_boost,
+        packs:[{ boosts, usd, hours }], golden_from, total_usd, total_okb, count (these three over all payments, also too small ones),
+        recent:[{ token, symbol (null when unknown), logo, payer, usd, boosts, at, ends_at, tx }] } last 20 that bought boosts, whether or not
+        the token qualifies. Rebuilt per tick.
 GET /api/events -> SSE, event "tick", data { block, now, lag_secs }, after each collector tick. The browser then refetches.
 The React + TypeScript + Vite app in web/ builds to web/dist, which is embedded in the binary and served at /. Unknown non-API paths return index.html.
 

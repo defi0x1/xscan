@@ -4,6 +4,7 @@
 import { type Api, NotFound } from "./api";
 
 const PARAMS = new URLSearchParams(location.search);
+export let mockWallets = [];
 export const mock: Api = (() => {
   let seed = 7; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }, pick = (a) => a[Math.floor(rnd() * a.length)], hex = (n) => Array.from({ length: n }, () => Math.floor(rnd() * 16).toString(16)).join('');
   const state = PARAMS.get('state'), sec = () => Math.floor(Date.now() / 1000), LIM = { min_liq: 10000, min_buyers: 40, min_sellers: 10, max_age_h: 6 };
@@ -44,7 +45,7 @@ export const mock: Api = (() => {
   const change = (k, m) => { const s = sec() - m * 60, b = k.mins.filter((x) => x.time <= s).pop(); const from = b ? b.close : k.mins.length ? k.mins[0].open : null; return from ? (k.price / from - 1) * 100 : null; };
   function row(k) {
     const known = k.liq >= 1000 || k.flag, f = k.flag;
-    return { address: k.address, symbol: k.symbol, name: k.name, dex: k.dex, first_liq_at: k.first_liq_at, status: k.status, price_usd: k.price, mcap_usd: k.price * k.supply, liquidity_usd: k.liq, volume_usd: k.vol, stats_at: sec(), archived: false, swaps: k.swaps, buys: k.buys, quote_symbol: k.quote, logo: null, website: parseInt(k.address[5], 16) % 3 ? 'https://example.com/' : null, twitter: parseInt(k.address[5], 16) % 2 ? 'https://x.com/' : null, telegram: parseInt(k.address[6], 16) % 2 ? 'https://t.me/' : null, buyers: known ? k.buyers : null, sellers: known ? k.sellers : null, wallets_complete: !k.part, change_5m: change(k, 5), change_1h: change(k, 60), change_6h: change(k, 360), change_24h: change(k, 1440), spark: k.mins.slice(-30).map((x) => x.close), risk: known ? k.risk : null, flag: f && { at: f.at, price_usd: f.price_usd, mcap_usd: f.mcap_usd, peak_x: f.peak / f.price_usd, now_x: nx(k), x_24h: null } };
+    return { address: k.address, symbol: k.symbol, name: k.name, dex: k.dex, first_liq_at: k.first_liq_at, status: k.status, price_usd: k.price, mcap_usd: k.price * k.supply, liquidity_usd: k.liq, volume_usd: k.vol, stats_at: sec(), archived: false, swaps: k.swaps, buys: k.buys, quote_symbol: k.quote, logo: null, website: parseInt(k.address[5], 16) % 3 ? 'https://example.com/' : null, twitter: parseInt(k.address[5], 16) % 2 ? 'https://x.com/' : null, telegram: parseInt(k.address[6], 16) % 2 ? 'https://t.me/' : null, buyers: known ? k.buyers : null, sellers: known ? k.sellers : null, wallets_complete: !k.part, change_5m: change(k, 5), change_1h: change(k, 60), change_6h: change(k, 360), change_24h: change(k, 1440), spark: k.mins.slice(-30).map((x) => x.close), risk: known ? k.risk : null, ...boostsOf(k.address), flag: f && { at: f.at, price_usd: f.price_usd, mcap_usd: f.mcap_usd, peak_x: f.peak / f.price_usd, now_x: nx(k), x_24h: null } };
   }
   const old = [];
   if (state !== 'empty') {
@@ -68,6 +69,39 @@ export const mock: Api = (() => {
     const p = (Date.now() - i.at) / 20000; i.part = Math.max(0, Math.min(1, p));
     return p < 0 ? { state: 'queued', progress: null } : p < 1 ? { state: 'importing', progress: p } : { state: 'ready', progress: 1 };
   }
+  /* Boosts. &boost=off hides the feature, &boost=noprice removes the OKB price, &wallet=none finds no wallet. */
+  const CONTRACT = '0xb0057b0057b0057b0057b0057b0057b0057b0057', TREASURY = '0x5afe5afe5afe5afe5afe5afe5afe5afe5afe5afe', DAY = 86400;
+  const PACKS = [{ boosts: 10, usd: 10, hours: 12 }, { boosts: 50, usd: 50, hours: 24 }, { boosts: 200, usd: 200, hours: 24 }], paid = [];
+  const pay = (k, boosts, ago) => paid.unshift({ token: k.address, symbol: k.symbol, logo: null, payer: wallet(), usd: boosts, boosts, at: sec() - ago, ends_at: sec() - ago + (boosts < 50 ? DAY / 2 : DAY), tx: '0x' + hex(64) });
+  { const real = tokens.filter((k) => k.liq > 1000 && k.flag); [[real[4], 10, 20000], [real[2], 10, 9000], [real[2], 50, 5200], [real[1], 200, 1500], [real[1], 10, 600]].forEach(([k, n, ago]) => k && pay(k, n, ago)); }
+  /** The server's own formula, on the sample trades. */
+  const withTrending = (rows) => {
+    const from = sec() - 3600, ranked = [];
+    for (const d of rows) {
+      const k = tokens.find((x) => x.address === d.address), mins = k.mins.filter((x) => x.time > from), v = mins.reduce((s, x) => s + x.volume, 0);
+      d.volume_1h = v; d.wallets_1h = Math.round(Math.min(1, v / (k.vol || 1)) * (k.buyers + k.sellers) * 0.7); d.trending_rank = null;
+      if (d.liquidity_usd >= 1000 && d.status !== 'blocked' && !(d.risk && d.risk.honeypot) && d.wallets_1h >= 5) ranked.push([Math.log1p(v) * Math.sqrt(d.wallets_1h) * (1 + Math.min(200, d.boosts) / 100), d]);
+    }
+    ranked.sort((a, b) => b[0] - a[0]).filter(([, d], i) => i < 10 || d.boosts > 0).forEach(([, d], i) => { d.trending_rank = i + 1; });
+    return rows;
+  };
+  const boostsOf = (a) => { const on = PARAMS.get('boost') === 'off' ? [] : paid.filter((x) => x.token === a && x.ends_at > sec()); return { boosts: on.reduce((s, x) => s + x.boosts, 0), boost_ends_at: on.length ? Math.max(...on.map((x) => x.ends_at)) : null }; };
+  const receipts = new Map();
+  /** A pretend wallet. `how` decides what goes wrong. */
+  const fake = (name, how) => { let chain = how === 'ok' ? '0x1' : '0xc4', added = false; const account = '0x' + 'a11ce'.repeat(8), later = (v, ms = 700) => new Promise((ok) => setTimeout(() => ok(v), ms)), no = (code, message) => { throw Object.assign(new Error(message), { code }); };
+    return { id: how, name, icon: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28"><rect width="28" height="28" fill="#33333a"/><path d="M7 10h14v9H7z" fill="none" stroke="#fff" stroke-width="2"/></svg>'), provider: { async request({ method, params }) {
+      if (method === 'eth_requestAccounts') return later([account], 900);
+      if (method === 'eth_accounts') return [account];
+      if (method === 'eth_chainId') return how === 'chain' ? '0x1' : chain;
+      if (method === 'wallet_switchEthereumChain') { if (!added && chain !== '0xc4') no(4902, 'Unrecognized chain'); chain = '0xc4'; return null; }
+      if (method === 'wallet_addEthereumChain') { await later(null, 600); added = true; chain = params[0].chainId; return null; }
+      if (method === 'eth_getBalance') return how === 'poor' ? '0x1' : '0x8ac7230489e80000';
+      if (method === 'eth_getTransactionReceipt') return receipts.get(params[0]) ?? null;
+      if (method === 'eth_sendTransaction') { await later(null, 1800); if (how === 'reject') no(4001, 'User rejected the request'); const { data, value } = params[0], hash = '0x' + hex(64), k = tokens.find((x) => x.address === '0x' + data.slice(-40));
+        setTimeout(() => { receipts.set(hash, { status: how === 'fail' ? '0x0' : '0x1' }); if (how !== 'fail' && k) pay(k, Math.round(Number(BigInt(value)) / 1e18 * 48.21), 0); }, 4000); return hash; }
+      no(-32601, 'Unknown method ' + method);
+    } } }; };
+  mockWallets = PARAMS.get('wallet') === 'none' ? [] : [fake('Works (starts on Ethereum)', 'ok'), fake('Says no', 'reject'), fake('Has no OKB', 'poor'), fake('Stays on another network', 'chain'), fake('Fails on chain', 'fail')];
   let ticks = 0;
   function tick() {
     ticks++;
@@ -88,7 +122,8 @@ export const mock: Api = (() => {
     async get(path) {
       if (state === 'error') throw new Error('mock');
       const n = sec(), m = /^\/tokens\/(0x[0-9a-f]{40})(\/candles\?tf=(\d+))?$/.exec(path);
-      if (path === '/tokens') return wait({ now: n, block: 48211730 + ticks * 5, lag_secs: lag(), okb_usd: 48.21, limits: LIM, tokens: tokens.map(row).sort((a, b) => b.first_liq_at - a.first_liq_at) });
+      if (path === '/tokens') return wait({ now: n, block: 48211730 + ticks * 5, lag_secs: lag(), okb_usd: 48.21, limits: LIM, tokens: withTrending(tokens.map(row)).sort((a, b) => b.first_liq_at - a.first_liq_at) });
+      if (path === '/boosts') return wait(PARAMS.get('boost') === 'off' ? { enabled: false } : { enabled: true, contract: CONTRACT, treasury: TREASURY, chain_id: 196, okb_usd: PARAMS.get('boost') === 'noprice' ? null : 48.21, usd_per_boost: 1, packs: PACKS, golden_from: 200, total_usd: paid.reduce((s, x) => s + x.usd, 0), total_okb: paid.reduce((s, x) => s + x.usd, 0) / 48.21, count: paid.length, recent: paid.slice(0, 20) });
       if (path === '/record') {
         const items = [...tokens.filter((k) => k.flag).map((k) => { const r = row(k); return { address: k.address, symbol: k.symbol, name: k.name, at: r.flag.at, mcap_usd: r.flag.mcap_usd, peak_x: r.flag.peak_x, now_x: r.flag.now_x, x_24h: null }; }), ...old].sort((a, b) => b.at - a.at), f = items.filter((x) => x.x_24h != null);
         return wait({ total: items.length, final_count: f.length, reached_2x: f.length ? f.filter((x) => x.peak_x >= 2).length / f.length : null, median_peak_x: med(f.map((x) => x.peak_x)), median_24h_x: med(f.map((x) => x.x_24h)), lost_90: f.length ? f.filter((x) => x.x_24h <= 0.1).length / f.length : null, items });
