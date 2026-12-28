@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Limits, Risk, Token } from "./api";
 import { fNum, fShare, has, short } from "./format";
-import { type T, useT } from "./text";
+import { type Key, type T, useT } from "./text";
 
 /* ---------- Icons: filled shapes on a 16 grid, or strokes with class "ln" ---------- */
 const PATH = {
@@ -19,6 +19,9 @@ const PATH = {
   globe: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM1.5 8h13M8 1.5c4 4 4 9 0 13M8 1.5c-4 4-4 9 0 13",
   x: "M3 2.5l10 11M12.5 2.5l-9 11",
   plane: "M14 2.5 1.5 7.5l4 1.8L14 2.5zM5.5 9.3V14l2.6-3M14 2.5l-2 10.5-3.9-2.4",
+  drop: "M8 1.8c2.6 3.2 4.4 5.4 4.4 7.9a4.4 4.4 0 0 1-8.8 0C3.6 7.2 5.4 5 8 1.8z",
+  alert: "M8 2 14.5 13.5h-13zM8 6.5v3M8 11.5v.1",
+  check: "M3 8.5l3.3 3.3L13 4.8",
   swap: "M5 13V3M2 6l3-3 3 3M11 3v10M8 10l3 3 3-3",
   up: "M8 13.5v-11M3.5 7 8 2.5 12.5 7",
   clock: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 4.5V8l2.5 1.5",
@@ -71,16 +74,19 @@ export function Tick({ n, v }: { n: number | null | undefined; v: string }) {
 }
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
-/** Closes of the last minutes with trades. The newest point slides to its new value. */
+/** Closes of the last minutes with trades, coloured by direction. The newest point slides to its new value. */
 export function Spark({ points }: { points: number[] }) {
-  const line = useRef<SVGPolylineElement>(null), last = points.at(-1), from = useRef(last);
+  const line = useRef<SVGPolylineElement>(null), dot = useRef<SVGPathElement>(null), last = points.at(-1), from = useRef(last);
   useEffect(() => {
     if (last == null) return;
     const start = from.current ?? last, body = points.slice(0, -1);
     const draw = (end: number) => {
       from.current = end;
       const all = [...body, end], lo = Math.min(...all), span = Math.max(...all) - lo;
-      line.current?.setAttribute("points", all.length < 2 ? "" : all.map((p, i) => `${((i / (all.length - 1)) * 100).toFixed(1)},${(span ? 22 - ((p - lo) / span) * 20 : 12).toFixed(1)}`).join(" "));
+      const y = (p: number) => (span ? 21 - ((p - lo) / span) * 18 : 12).toFixed(1), some = all.length > 1;
+      line.current?.setAttribute("points", some ? all.map((p, i) => `${((i / (all.length - 1)) * 100).toFixed(1)},${y(p)}`).join(" ") : "");
+      // A zero-length stroke with round ends stays a circle although the drawing is stretched.
+      dot.current?.setAttribute("d", some ? `M100 ${y(end)}h.01` : "");
     };
     if (start === last || calm.matches) return draw(last);
     let frame = 0;
@@ -92,7 +98,7 @@ export function Spark({ points }: { points: number[] }) {
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
   }, [points, last]);
-  return <div role="cell" className="spark"><svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><polyline ref={line} /></svg></div>;
+  return <div role="cell" className="spark"><svg className={last == null || last === points[0] ? "" : last > points[0]! ? "up" : "down"} viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><polyline ref={line} /><path ref={dot} /></svg></div>;
 }
 
 /** Placeholder picture drawn from the address: a muted tile, one shape and the first character. */
@@ -186,10 +192,15 @@ export function Balance({ d, limits, big }: { d: Token; limits: Limits | undefin
 /* ---------- Risk ---------- */
 const CHECKS = ["honeypot", "cannot_buy", "cannot_sell_all", "buy_tax_pct", "sell_tax_pct", "mintable", "verified", "top10_pct", "dev_pct", "dev_rug_count"] as const;
 const about = (r: Partial<Risk>) => (r.top10_approx ? "~" : "");
+/** Words for a token that cannot really be traded. */
+export const liqWord = (d: Token): Key => ((d.liquidity_usd ?? 0) < 0.5 ? "noLiq" : "lowLiq");
+export const priceWord = (d: Token): Key => (d.swaps === 0 ? "initialPrice" : d.swaps ? "lastPrice" : "price");
 export const isDead = (d: Token) => has(d.liquidity_usd) && d.liquidity_usd < 1000;
 
 /** One set of limits for the row, the list and the filter. */
-const TAX = 5, TOP10 = 30, DEV = 5;
+const TAX = 5, DEV = 5;
+/** An estimated top 10 share is often too high, so it warns later than an exact one. */
+const top10Limit = (r: Partial<Risk>) => (r.top10_approx ? 50 : 30);
 export const riskLevel = (d: Token) => riskShort(d, (k) => k)[0];
 
 /** The one thing to say about risk in a row: class, text, number of further warnings. */
@@ -202,7 +213,7 @@ function riskShort(d: Token, t: T): [string, string, number] {
   if (tax > TAX) warn.push(t("tax", { n: fShare(tax) }));
   if (r.dev_rug_count) warn.push(t("rugs", { n: r.dev_rug_count }));
   if (has(r.dev_pct) && r.dev_pct > DEV) warn.push(t("dev", { n: fShare(r.dev_pct) }));
-  if (has(r.top10_pct) && r.top10_pct > TOP10) warn.push(t("top", { n: about(r) + fShare(r.top10_pct) }));
+  if (has(r.top10_pct) && r.top10_pct > top10Limit(r)) warn.push(t("top", { n: about(r) + fShare(r.top10_pct) }));
   if (r.mintable) warn.push(t("mint"));
   if (r.verified === false) warn.push(t("unver"));
   if (r.rwa) warn.push(t("stock"));
@@ -217,27 +228,25 @@ export function RiskCell({ d }: { d: Token }) {
   return <div role="cell" data-l={t("risk")} className={"risk " + level}><span>{text}</span>{more > 0 && <em>+{more}</em>}</div>;
 }
 
-export function RiskList({ d }: { d: Token }) {
-  const t = useT(), r: Partial<Risk> = d.risk ?? {};
-  const row = (label: string, value: ReactNode, level = "") => <li key={label} className={level}><span>{label}</span><b>{value}</b></li>;
-  const yesNo = (label: string, v: boolean | null | undefined, bad: boolean, level: string) => row(label, v == null ? t("noData") : t(v ? "yes" : "no"), v == null ? "na" : v === bad ? level : "");
+export interface Check { id: string; level: "ok" | "warn" | "hard" | "na"; label: string; value: string; /** The same thing said as good news. */ good: string }
+export function riskChecks(d: Token, t: T): Check[] {
+  const r: Partial<Risk> = d.risk ?? {}, out: Check[] = [];
+  const yes = (id: string, label: Key, v: boolean | null | undefined, bad: boolean, level: "warn" | "hard", good: Key) =>
+    out.push({ id, level: v == null ? "na" : v === bad ? level : "ok", label: t(label), value: v == null ? t("noData") : t(v ? "yes" : "no"), good: t(good) });
+  const num = (id: string, label: Key, v: number | null | undefined, limit: number, none: Key, f: (n: number) => string) =>
+    out.push({ id, level: v == null ? "na" : v > limit ? "warn" : "ok", label: t(label), value: v == null ? t(none) : f(v), good: v == null ? "" : t(label) + " " + f(v) });
   const not = (v: boolean | null | undefined) => (v == null ? null : !v);
-  const tax = (label: string, v: number | null | undefined) => row(label, v == null ? t("noData") : fShare(v), v == null ? "na" : v > TAX ? "warn" : "");
-  const share = (label: string, v: number | null | undefined, limit: number, prefix = "") => row(label, v == null ? t("na") : prefix + fShare(v), v == null ? "na" : v > limit ? "warn" : "");
-  return (
-    <ul className="risks">
-      {isDead(d) && row(t("kPool"), t("under1k"), "hard")}
-      {yesNo(t("kHoney"), r.honeypot, true, "hard")}
-      {yesNo(t("kBuy"), not(r.cannot_buy), false, "hard")}
-      {yesNo(t("kSell"), not(r.cannot_sell_all), false, "hard")}
-      {tax(t("kBt"), r.buy_tax_pct)}
-      {tax(t("kSt"), r.sell_tax_pct)}
-      {yesNo(t("kMint"), r.mintable, true, "warn")}
-      {yesNo(t("kVer"), r.verified, false, "warn")}
-      {share(t("kTop"), r.top10_pct, TOP10, about(r))}
-      {share(t("kDev"), r.dev_pct, DEV)}
-      {row(t("kRug"), r.dev_rug_count == null ? t("na") : fNum(r.dev_rug_count), r.dev_rug_count == null ? "na" : r.dev_rug_count > 0 ? "warn" : "")}
-      {r.rwa && row(t("kStock"), t("yes"), "warn")}
-    </ul>
-  );
+  if (isDead(d)) out.push({ id: "pool", level: "hard", label: t("kPool"), value: t("under1k"), good: "" });
+  yes("honey", "kHoney", r.honeypot, true, "hard", "gHoney");
+  yes("buy", "kBuy", not(r.cannot_buy), false, "hard", "kBuy");
+  yes("sell", "kSell", not(r.cannot_sell_all), false, "hard", "kSell");
+  num("bt", "kBt", r.buy_tax_pct, TAX, "noData", fShare);
+  num("st", "kSt", r.sell_tax_pct, TAX, "noData", fShare);
+  yes("mint", "kMint", r.mintable, true, "warn", "gMint");
+  yes("ver", "kVer", r.verified, false, "warn", "kVer");
+  num("top", "kTop", r.top10_pct, top10Limit(r), "na", (n) => about(r) + fShare(n));
+  num("dev", "kDev", r.dev_pct, DEV, "na", fShare);
+  num("rug", "kRug", r.dev_rug_count, 0, "na", fNum);
+  if (r.rwa) out.push({ id: "rwa", level: "warn", label: t("kStock"), value: t("yes"), good: "" });
+  return out;
 }

@@ -1,0 +1,66 @@
+button.search { text-align: left; transition: background .15s, color .15s; }
+button.search span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+button.search:hover { color: var(--fg); background: var(--press); }
+.xs-search {
+  position: fixed; inset: 0; margin: min(12dvh,110px) auto auto; padding: 0;
+  width: min(700px,94vw); max-width: none; max-height: none;
+  border: 1px solid #404047; border-radius: 18px; color: var(--fg); background: var(--panel);
+  box-shadow: 0 30px 100px #0009; overflow: hidden;
+}
+.xs-search[open] { animation: xs-in .16s ease-out; }
+@keyframes xs-in { from { opacity: 0; transform: translateY(-8px) scale(.99); } }
+.xs-search::backdrop { background: rgb(4 5 9 / .7); backdrop-filter: blur(5px); }
+.xs-box { display: flex; flex-direction: column; max-height: 80dvh; }
+.xs-query, .xs-heading, .xs-foot, .xs-last > div, .xs-last button, .xs-name > div {
+  display: flex; align-items: center; gap: 8px;
+}
+.xs-query { border-bottom: 1px solid var(--line); padding: 0 16px 0 21px; min-height: 66px; gap: 12px; }
+.xs-query > .ic { width: 21px; height: 21px; color: var(--flag); }
+.xs-query input { flex: 1; min-width: 0; outline: 0; border: 0; padding: 0; background: transparent; font-size: 17px; }
+.xs-query input::placeholder { color: var(--low); }
+.xs-query button { display: grid; place-items: center; min-width: 30px; height: 38px; color: var(--mid); }
+.xs-query button:hover, .xs-last button:hover { color: var(--flag); }
+.xs-search kbd { font: 12px var(--sans); padding: 3px 6px; border: 1px solid #414149; border-radius: 5px; }
+.xs-exit .ic { display: none; }
+.xs-heading, .xs-last { padding: 16px 20px 10px; }
+.xs-heading strong, .xs-last strong { font-size: 14px; font-weight: 600; }
+.xs-heading > span { margin-left: auto; color: var(--mid); font-size: 12px; }
+.xs-heading > span::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--flag); margin: 0 6px 1px; }
+.xs-last { overflow: auto; flex-shrink: 0; max-height: 25dvh; }
+.xs-last > div:first-child { justify-content: space-between; color: var(--mid); }
+.xs-last > div + div { overflow-x: auto; padding: 10px 3px 4px; }
+.xs-last > div + div button { background: var(--raised); border-radius: 20px; padding: 5px 10px 5px 5px; flex: none; }
+.xs-last .ava { width: 22px; height: 22px; border-radius: 50%; }
+.xs-last span { max-width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.xs-results { overflow-y: auto; overscroll-behavior: contain; padding: 0 8px; scrollbar-width: thin; }
+.xs-hit { display: grid; align-items: center; grid-template-columns: 36px minmax(0,1fr) 86px 88px 118px; gap: 12px; padding: 12px; text-align: right; border-radius: 10px; cursor: pointer; }
+.xs-hit[aria-selected=true] { background: #242e3c; box-shadow: inset 3px 0 var(--flag); }
+.xs-hit .ava { width: 36px; height: 36px; border-radius: 10px; }
+.xs-hit b { font-weight: 600; }
+.xs-hit span { display: block; margin-top: 3px; color: var(--low); font-size: 12px; }
+.xs-hit em { font-style: normal; }
+.xs-name { text-align: left; }
+.xs-name > div { gap: 4px; }
+.xs-name b { font-size: 15px; }
+.xs-name small { color: var(--mid); font-size: 12px; }
+.xs-name b, .xs-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xs-foot { margin-top: 8px; border-top: 1px solid var(--line); padding: 12px 20px; font-size: 12px; color: var(--mid); }
+.xs-foot span { margin-left: auto; color: var(--low); }
+.xs-empty { padding: 40px 20px; text-align: center; overflow-wrap: anywhere; overflow: auto; }
+.xs-empty p { margin-top: 8px; color: var(--mid); }
+.xs-empty button { color: var(--flag); }
+@media (max-width: 660px) {
+  button.search { font-size: 15px; }
+  .xs-search { margin: 0; width: 100%; border: 0; border-radius: 0 0 16px 16px; }
+  .xs-box { max-height: 92dvh; padding: env(safe-area-inset-top) 0 10px; }
+  .xs-query { min-height: 58px; padding: 0 12px; gap: 6px; }
+  .xs-query input { font-size: 16px; }
+  .xs-exit .ic { display: block; }
+  .xs-exit kbd, .xs-vol, .xs-foot { display: none; }
+  .xs-heading, .xs-last { padding: 12px 14px 8px; }
+  .xs-hit { grid-template-columns: 28px minmax(0,1fr) 56px 88px; gap: 6px; padding: 11px 6px; font-size: 12px; }
+  .xs-hit .ava { width: 28px; height: 28px; }
+  .xs-name b { font-size: 14px; }
+  .xs-name small { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .xs-search[open] { animation: none; } }

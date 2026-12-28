@@ -59,13 +59,13 @@ reached 2x = peak >= 2x; lost 90 = 24 h value <= 0.1x; medians and rates only ov
 ## API (JSON, snake_case, times are unix seconds, unknown = null)
 GET /api/tokens -> { now, block, lag_secs, okb_usd, limits:{min_liq,min_buyers,min_sellers,max_age_h}, tokens:[Row] }
   All tokens with a stats row and first_liq_at within 24 h, newest first.
-  Row { address, symbol, name, dex (label), first_liq_at, status, logo (URL path or null), website, twitter, telegram,
+  Row { address, symbol, name, dex (label), first_liq_at, status, stats_at, archived (no longer followed; then no changes), logo (URL path or null), website, twitter, telegram,
         price_usd, mcap_usd, liquidity_usd, volume_usd,
-        swaps, buys, buyers, sellers, wallets_complete, quote_symbol, change_5m, change_1h, change_6h (percent or null),
+        swaps, buys, buyers, sellers, wallets_complete, quote_symbol, change_5m, change_1h, change_6h, change_24h (percent; since the first trade when the token is younger),
         spark:[up to 30 numbers, minute closes, oldest first], risk: Risk|null,
         flag: { at, price_usd, mcap_usd, peak_x, now_x, x_24h (null until final) } | null }
 GET /api/tokens/{address} -> Row + { pools:[{id,dex,quote_symbol}], trades:[{at,is_buy,usd,price_usd,wallet,tx}] (last 50) }; 404 if unknown
-GET /api/tokens/{address}/candles?tf=60|300|900 -> [{ time, open, high, low, close, volume }] from the main pool, no gaps filled
+GET /api/tokens/{address}/candles?tf=60|300|900|3600|14400 -> [{ time, open, high, low, close, volume }] from the main pool, no gaps filled
 GET /api/logo/{address} -> PNG up to 96 px, or 404
 GET /api/record -> { total, final_count, reached_2x, median_peak_x, median_24h_x, lost_90 (rates null when final_count = 0),
         items:[{ address, logo, symbol, name, at, mcap_usd, peak_x, now_x, x_24h }] } newest first, all flags incl. dead ones

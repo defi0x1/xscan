@@ -1,0 +1,76 @@
+"""Read-only checks against the local Xscan frontend proxy. Run with python3 tests/audit_live.py."""
+import json
+import re
+from pathlib import Path
+from math import isclose
+from statistics import median
+from urllib.request import urlopen
+
+
+def get(path):
+    with urlopen("http://localhost:5173/api/" + path, timeout=8) as response:
+        return json.load(response)
+
+
+def check_summary(record):
+    finals = [x for x in record["items"] if x["x_24h"] is not None]
+    peaks = [x["peak_x"] for x in finals]
+    closes = [x["x_24h"] for x in finals]
+    expected = {
+        "reached_2x": sum(p >= 2 for p in peaks) / len(peaks) if peaks else None,
+        "lost_90": sum(p <= 0.1 for p in closes) / len(closes) if closes else None,
+        "median_peak_x": median(peaks) if peaks else None,
+        "median_24h_x": median(closes) if closes else None,
+    }
+    errors = []
+    for key, value in expected.items():
+        actual = record[key]
+        if actual != value and (actual is None or value is None or not isclose(actual, value)):
+            errors.append(f"{key} expected {value}, got {actual}")
+    return errors
+
+
+def check_rollout():
+    dist = Path(__file__).resolve().parents[1] / "web" / "dist"
+    with urlopen("http://localhost:8090/", timeout=8) as response:
+        served = response.read().decode()
+    pattern = r'"/assets/index-[A-Za-z0-9_-]+\.(?:js|css)"'
+    local = sorted(re.findall(pattern, (dist / "index.html").read_text()))
+    live = sorted(re.findall(pattern, served))
+    print("Serving", live)
+    if not local or local != live:
+        return [f"8090 assets differ from web/dist {local}"]
+    return []
+
+
+def main():
+    feed = get("tokens")
+    tokens = feed["tokens"]
+    record = get("record")
+    print("block", feed["block"], "lag", feed["lag_secs"], "tokens", len(tokens))
+    errors = check_summary(record) + check_rollout()
+    if len({t["address"] for t in tokens}) != len(tokens):
+        errors.append("duplicate token in feed")
+    if record["final_count"] != sum(x["x_24h"] is not None for x in record["items"]):
+        errors.append("record final_count mismatch")
+    if record["total"] != len(record["items"]):
+        errors.append("record total mismatch")
+    untraded = [t for t in tokens if t["swaps"] == 0 and (t["price_usd"] or 0) > 0]
+    print("Pool price but no trades (check UI label):", len(untraded))
+    if untraded:
+        print("Sample:", untraded[0]["address"])
+    for t in tokens:
+        if t.get("buys") is not None and not 0 <= t["buys"] <= t["swaps"]:
+            errors.append("invalid buy count " + t["address"])
+    recent = [x for x in record["items"] if x["x_24h"] is not None][:3]
+    for item in recent:
+        detail = get("tokens/" + item["address"])
+        if not detail.get("archived") or any(detail.get("change_" + k) is not None for k in ("5m", "1h", "6h", "24h")):
+            errors.append("final token still shows live metrics " + item["address"])
+    print("Archived details checked:", len(recent))
+    if errors:
+        raise SystemExit("\n".join(errors))
+
+
+if __name__ == "__main__":
+    main()

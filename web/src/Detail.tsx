@@ -1,20 +1,30 @@
 import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
 import { type Candle, type Limits, now, type Token, type TokenDetail, useClock, usePolled } from "./api";
-import { clock, dayClock, fAge, fNum, fPct, fUsd, fX, has, type Num, short, trend, usdPrice } from "./format";
+import { clock, dayClock, fAge, fNum, fUsd, type Num, short, usdPrice } from "./format";
 import { type Key, LangContext, useT } from "./text";
-import { Avatar, Balance, CopyAddress, Dex, Icon, RiskList, Social, Star, Tick, Tip } from "./ui";
+import { Archived, Contract, Hero, Market, RiskBlock, Since, Wallets } from "./Info";
+import { Avatar, CopyAddress, Dex, Icon, isDead, liqWord, Star, Tip } from "./ui";
 
 const Chart = lazy(() => import("./Chart"));
-const FRAMES = [[60, "1m", "1分"], [300, "5m", "5分"], [900, "15m", "15分"]] as const;
+const FRAMES = [[60, "1m", "1分"], [300, "5m", "5分"], [900, "15m", "15分"], [3600, "1h", "1时"], [14400, "4h", "4时"]] as const;
+/** Visible period in seconds; 0 is everything since launch. */
+const RANGES = [[3600, "1H"], [21600, "6H"], [86400, "24H"], [0, null]] as const;
+/** Candle size for a period of this length. */
+const frameFor = (span: number) => (span <= 7200 ? 60 : span <= 28800 ? 300 : span <= 100000 ? 900 : 3600);
 const LINKS = [["GMGN", "https://gmgn.ai/xlayer/token/"], ["OKX", "https://web3.okx.com/token/x-layer/"], [null, "https://web3.okx.com/explorer/xlayer/token/"]] as const;
+
+/** For a token Xscan has nothing to show for: say so, and point to where it may be found. */
+function Elsewhere({ title, text, address }: { title: string; text: string; address: string }) {
+  return <div className="empty"><h2>{title}</h2><p>{text}</p><CopyAddress address={address} full /><div className="else">{LINKS.slice(0, 2).map(([name, url]) => <a key={url} href={url + address} target="_blank" rel="noopener noreferrer">{name}</a>)}</div></div>;
+}
 
 /** What a token that is not flagged still needs. */
 function Progress({ d, limits }: { d: Token; limits: Limits }) {
   const t = useT(), age = useClock(() => (d.first_liq_at ? fAge(now() - d.first_liq_at, t) : t("noData")));
   const young = d.first_liq_at != null && now() - d.first_liq_at <= limits.max_age_h * 3600;
-  const counting = d.wallets_complete === false;
+  const counting = d.wallets_complete === false && !isDead(d);
   const row = (k: Key, v: Num, min: number, f: (n: number) => string, open: boolean) => {
-    const none = v == null || (open && !v), met = !none && v >= min;
+    const none = v == null || (d.wallets_complete === false && !v && k !== "liq"), met = !none && v >= min;
     return <li key={k} className={met ? "ok" : ""}><span>{t(k)}</span><i><u style={{ width: none ? 0 : Math.min(1, v / min) * 100 + "%" }} /></i><b>{none ? t(open ? "count" : "noData") : f(v) + (open ? "+" : "")}</b><em>{t("ofMin", { v: f(min) })}</em></li>;
   };
   return (
@@ -32,10 +42,14 @@ interface Props { address: string; /** The same token in the feed, and when that
 /** Rendered with the address as key, so its state never leaks from one token to the next. */
 export function Detail({ address, row, rowAt, limits, rule, version, starred, onStar, onClose }: Props) {
   const t = useT(), zh = useContext(LangContext) === "zh";
-  const [tf, setTf] = useState<number>(60);
-  const [again, setAgain] = useState(0);
-  const turn = version + "." + again;
-  const token = usePolled<TokenDetail>("/tokens/" + address, turn), candles = usePolled<Candle[]>(`/tokens/${address}/candles?tf=${tf}`, turn);
+  const [picked, setPicked] = useState<number>(), [range, setRange] = useState<number>(0);
+  const [again, setAgain] = useState(0), turn = version + "." + again;
+  const token = usePolled<TokenDetail>("/tokens/" + address, turn);
+  // A period longer than the token's life is its whole life, so it gets the same candles. Fixed once known: the candles must not switch by themselves.
+  const known = token.value ?? row, life = useRef<number>(null);
+  if (life.current == null && known) life.current = known.first_liq_at ? now() - known.first_liq_at : 86400;
+  const span = life.current, tf = picked ?? frameFor(range ? Math.min(range, span ?? 86400) : span ?? 86400);
+  const candles = usePolled<Candle[]>(span == null ? null : `/tokens/${address}/candles?tf=${tf}`, turn);
   const back = useRef<HTMLButtonElement>(null);
   useEffect(() => { back.current?.focus({ preventScroll: true }); }, []);
 
@@ -44,8 +58,6 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
   const d: Token | undefined = !full || (row && rowAt > token.at) ? row ?? full : full, f = d?.flag;
   const retry = <button type="button" className="again" onClick={() => setAgain((n) => n + 1)}>{t("retry")}</button>;
   const age = useClock(() => (d?.first_liq_at ? t("old", { t: fAge(now() - d.first_liq_at, t) }) : ""));
-  const flagged = useClock(() => (f ? t("flaggedT", { t: fAge(now() - f.at, t) }) : ""));
-  const due = useClock(() => (f ? t("due", { t: fAge(f.at + 86400 - now(), t) }) : ""));
   const top = (
     <div className="d-top">
       <button type="button" className="d-back" ref={back} onClick={onClose} aria-label={t("backTo")}><Icon name="back" /></button>
@@ -57,27 +69,35 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
       {d && <Star on={starred} symbol={d.symbol || short(address)} onClick={() => onStar(address)} label={t(starred ? "watching" : "watch")} />}
     </div>
   );
-  if (!d) return <>{top}<div className="empty">{token.error === "missing" ? <><h2>{t("notFoundH")}</h2>{t("notFoundP")}</> : token.error ? <><h2>{t("errH")}</h2><p>{t("errP")}</p>{retry}</> : t("loadingT")}</div></>;
+  if (!d && token.error === "missing") return <>{top}<Elsewhere title={t("notFoundH")} text={t("notFoundP")} address={address} /></>;
+  if (!d) return <>{top}<div className="empty">{token.error ? <><h2>{t("errH")}</h2><p>{t("errP")}</p>{retry}</> : t("loadingT")}</div></>;
 
-  const list = candles.value, note = !list ? (candles.error ? t("chartFail") : t("loadingT")) : !list.length ? t("noChart") : null;
+  const list = candles.value, note = !list ? (candles.error ? t("chartFail") : t("loadingT")) : null, dead = isDead(d);
+  const bare = !!full && !f && d.price_usd == null && d.liquidity_usd == null && !full.trades.length;
+  if (bare) return <>{top}<Elsewhere title={t("bareH")} text={t("bareP")} address={address} /></>;
+  // Why there is nothing to draw, in words.
+  const blank = d.price_usd == null && d.liquidity_usd == null ;
+  const n = d.swaps ?? (full && full.trades.length < 50 && !f ? full.trades.length : null), few = n == null || n > 20 ? t("fewOld") : n === 0 ? t("few0") : n === 1 ? t("few1") : t("fewN", { n });
+  const why = !list || list.length > 1 ? null : tf > 60 && !dead && n != null && n > 3 ? t("whyTf") : few + (blank || d.archived ? t("stop") : !dead ? t("whyWait") : liqWord(d) === "noLiq" ? t("whyDead") : t("whyLow", { v: fUsd(d.liquidity_usd) }));
   const marked = f ? list?.find((b) => b.time <= f.at && f.at < b.time + tf)?.time : undefined;
   const label = (k: Key, tip: Key) => <Tip text={t(tip, rule)} focusable className="dot">{t(k)}</Tip>;
-  const sells = has(d.buys) && has(d.swaps) ? Math.max(0, d.swaps - d.buys) : null;
   return (
     <>
-      {top}
       {stale && <p className="stale" role="status">{t("stale")} {retry}</p>}
       <div className="d-body">
         <div className="d-left">
+          {top}
           <div className="d-chartbox">
             <div className="d-tf" role="group" aria-label={t("candles")}>
-              {FRAMES.map(([v, en, cn]) => <button type="button" key={v} aria-pressed={v === tf} onClick={() => setTf(v)}>{zh ? cn : en}</button>)}
-              <a href="https://www.tradingview.com/" target="_blank" rel="noopener" data-tip="TradingView Lightweight Charts™ Copyright © 2026 TradingView, Inc.">{t("chartBy")}</a>
+              <span className="tfs">{FRAMES.map(([v, en, cn]) => <button type="button" key={v} aria-pressed={v === tf} onClick={() => setPicked(v)}>{zh ? cn : en}</button>)}</span>
+              <span className="rng" role="group" aria-label={t("ranges")}>{RANGES.map(([v, name]) => <button type="button" key={v} aria-pressed={v === range} onClick={() => setRange(v)}>{name ?? t("rAll")}</button>)}</span>
             </div>
             <div className="d-chart">
               {note && <p>{note}{!list && candles.error && <> {retry}</>}</p>}
-              {f && !!list?.length && marked == null && <span className="d-off"><Icon name="flag" className="flag" />{t("flagOff", { t: dayClock(f.at) })}</span>}
-              {!!list?.length && <Suspense fallback={<p>{t("loadingT")}</p>}><Chart key={tf} bars={list} flag={f ?? null} marked={marked} /></Suspense>}
+              {why && <div className="why"><h2>{t("noChart")}</h2><p>{why}</p></div>}
+              {f && !why && !!list && marked == null && <span className="d-off"><Icon name="flag" className="flag" />{t("flagOff", { t: dayClock(f.at) })}</span>}
+              <a className="tv" href="https://www.tradingview.com/" target="_blank" rel="noopener" data-tip="TradingView Lightweight Charts™ Copyright © 2026 TradingView, Inc.">{t("chartBy")}</a>
+              {!!list && !why && <Suspense fallback={<p>{t("loadingT")}</p>}><Chart key={tf} bars={list} flag={f ?? null} marked={marked} range={range} /></Suspense>}
             </div>
           </div>
           <section className="d-trades">
@@ -86,47 +106,26 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
               <div className="tr th"><span>{t("time")}</span><span>{t("type")}</span><span>{t("amount")}</span><span>{t("price")}</span><span>{t("wallet")}</span></div>
               {full.trades.map((x, i) => (
                 <div className="tr" key={x.tx + (full.trades.length - i)}>
-                  <span>{clock(x.at, true)}</span><span className={x.is_buy ? "up" : "down"}>{t(x.is_buy ? "buy" : "sell")}</span><span className={x.is_buy ? "up" : "down"}>{fUsd(x.usd)}</span><span>{usdPrice(x.price_usd)}</span><span>{x.wallet ? short(x.wallet) : t(d.wallets_complete === false ? "count" : "noData")}</span>
+                  <span>{clock(x.at, true)}</span><span className={x.is_buy ? "up" : "down"}>{t(x.is_buy ? "buy" : "sell")}</span><span className={x.is_buy ? "up" : "down"}>{fUsd(x.usd)}</span><span>{usdPrice(x.price_usd)}</span><span>{x.wallet ? short(x.wallet) : t(d.wallets_complete === false || now() - x.at < 120 ? "count" : "noData")}</span>
                 </div>
               ))}
             </>}
           </section>
         </div>
         <div className="d-right">
-          <div className="d-price">
-            <strong><Tick n={d.price_usd} v={usdPrice(d.price_usd)} /></strong>
-            <div>{([["ch5", d.change_5m], ["ch1", d.change_1h], ["ch6", d.change_6h]] as const).map(([k, v]) => <span key={k}><small>{t(k)}</small><b className={v ? trend(v) : "flat"}>{fPct(v)}</b></span>)}</div>
-          </div>
-          <div className="d-go" aria-label={t("links")} role="group">{LINKS.map(([name, url]) => <a key={url} href={url + address} target="_blank" rel="noopener noreferrer">{name ?? t("explorer")}</a>)}</div>
-          <div className="d-con"><span>{t("contract")}</span><Social d={d} /><CopyAddress address={address} full /></div>
-          {f ? (
-            <section className="d-flag">
-              <h2><Icon name="flag" className="flag" />{label("flaggedAgo", "tFlagged")}</h2>
-              <p>{flagged}{zh ? "，" : " "}{t("atMc", { m: fUsd(f.mcap_usd) })}</p>
-              <dl>
-                {f.x_24h == null && <div><dt>{t("now")}</dt><dd className={trend(f.now_x, 1)}>{fX(f.now_x)}</dd></div>}
-                <div><dt>{t("peakH")}</dt><dd className={trend(f.peak_x, 1)}>{fX(f.peak_x)}</dd></div>
-                <div><dt>{t("after24")}</dt>{f.x_24h == null ? <dd className="due">{due}</dd> : <dd className={trend(f.x_24h, 1)}>{fX(f.x_24h)}</dd>}</div>
-              </dl>
-            </section>
-          ) : limits && (
+          <Hero key={address} d={d} trades={full?.trades} candles={list} tf={tf} />
+          <Archived d={d} />
+          {dead && !d.archived && <p className="dead"><b>{t(liqWord(d))}</b> {t("deadP", { v: fUsd(d.liquidity_usd) })} {d.swaps === 0 ? t("noTradesL") : d.swaps ? t("fromLast") : ""}</p>}
+          {blank && !f && <p className="dead"><b>{t("noNumH")}</b> {t("noNumP")}</p>}
+          {f ? <Since d={d} rule={rule} /> : limits && !d.archived && !blank && (
             <section className="d-prog"><h2>{label("limits", "tFlagged")}</h2>{d.status !== "watching" && <p>{t(d.status === "blocked" ? "stBlocked" : "stExpired")}</p>}<Progress d={d} limits={limits} /></section>
           )}
-          <section className="d-stats">
-            <dl>
-              <div><dt>{t("mc")}</dt><dd><Tick n={d.mcap_usd} v={fUsd(d.mcap_usd)} /></dd></div>
-              <div><dt>{label("liq", "tLiq")}</dt><dd>{fUsd(d.liquidity_usd)}</dd></div>
-              <div><dt>{t("vol24")}</dt><dd>{fUsd(d.volume_usd)}</dd></div>
-              <div><dt>{t("trades24")}</dt><dd>{fNum(d.swaps)}</dd>{sells != null && <small>{t("buysSells", { b: fNum(d.buys), s: fNum(sells) })}</small>}</div>
-            </dl>
-          </section>
-          <section className="d-wal">
-            <h2>{t("wallets")}</h2>
-            <Balance d={d} limits={limits} big />
-            {!!(d.buyers || d.sellers) && <div className="cap"><span>{label("buyers", "tBuyers")}</span>{d.wallets_complete === false && <span>{t("partial")}</span>}<span>{label("sellers", "tSellers")}</span></div>}
-          </section>
-          <section className="d-risk"><h2>{label("risk", "tRisk")}</h2><RiskList d={d} /><p className="cap">{t("riskNote")}</p></section>
+          {!blank && <Market d={d} />}
+          <Wallets d={d} limits={limits} rule={rule} />
+          <RiskBlock d={d} rule={rule} />
+          <Contract d={d} />
           {full && full.pools.length > 0 && <section className="d-pools"><h2>{t("pools")}</h2><ul className="pools">{full.pools.map((p) => <li key={p.id}><span>{p.dex}{p.quote_symbol && (zh ? "，" : ", ") + t("main", { q: p.quote_symbol })}</span><span>{short(p.id)}</span></li>)}</ul></section>}
+          <div className={"d-go" + (dead || blank || d.archived ? " quiet" : "")} aria-label={t("links")} role="group">{LINKS.map(([name, url]) => <a key={url} href={url + address} target="_blank" rel="noopener noreferrer">{name ?? t("explorer")}</a>)}</div>
         </div>
       </div>
     </>

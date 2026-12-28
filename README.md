@@ -12,7 +12,7 @@ One Rust process, one SQLite file. [SPEC.md](SPEC.md) has the exact definitions 
 The frontend (React, Vite) is built first because the binary embeds `web/dist`.
 
 Open http://127.0.0.1:8090. It needs no keys, only internet access: without OKX credentials risk data comes from
-GoPlus alone, and the fields only OKX has show "no data". A fresh database first reads back about six hours of blocks.
+GoPlus alone, and the fields only OKX has show "no data". A fresh database first reads back a full day of blocks, which takes about an hour.
 
 A debug build (`cargo run`) reads `web/dist` from disk: after `npm run build` only a page reload is needed.
 
@@ -31,7 +31,7 @@ Environment variables, all optional. The app does not read `.env` itself: `set -
 | `MIN_SELLERS` | `10` | Distinct sellers needed for a flag, developer excluded |
 | `MAX_AGE_H` | `6` | Oldest token, in hours, that can be flagged |
 | `WATCH_LIQ` | `1000` | Below this liquidity in USD a token gets no wallet lookups and no risk check |
-| `BACKFILL_BLOCKS` | `21600` | Blocks to read back on a fresh database (1 block = 1 second) |
+| `BACKFILL_BLOCKS` | `86400` | Blocks to read back on a fresh database (1 block = 1 second) |
 | `RUST_LOG` | `info` | Log level |
 
 ## Tune the limits before launch

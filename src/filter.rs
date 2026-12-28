@@ -19,7 +19,7 @@ const LOOKUPS_PER_TICK: usize = 150;
 const LOOKUP_CHUNK: usize = 10;
 
 /// Age checks per tick: each takes about 30 calls.
-const AGE_CHECKS_PER_TICK: usize = 2;
+const AGE_CHECKS_PER_TICK: usize = 3;
 /// Quote-side USD an earlier pool must hold to count, so that dust in a planted pool cannot hide a new token.
 const OLD_POOL_MIN_USD: f64 = 250.0;
 
@@ -232,12 +232,12 @@ async fn has_older_pool(ctx: &Ctx, token: &str, block: u64) -> Result<bool> {
     Ok(old)
 }
 
-/// Drop tokens that only look new. A token must be in `checked` before it can be flagged.
+/// Drop tokens that only look new, also those too old to be flagged: without their real pool the numbers shown are wrong. A token must be in `checked` before it can be flagged.
 async fn check_ages(ctx: &Ctx, tick: &Tick, checked: &mut HashSet<String>) -> Result<()> {
     let tokens: Vec<String> = ctx.db.with(|c| {
         let mut st = c.prepare_cached(
             "SELECT s.token FROM stats s JOIN tokens t ON t.address = s.token
-             WHERE t.status = 'watching' AND t.first_liq_at >= ?1 ORDER BY s.liquidity_usd DESC",
+             WHERE t.status <> 'flagged' AND t.first_liq_at >= ?1 ORDER BY s.liquidity_usd DESC",
         )?;
         Ok(st.query_map([tick.now - DAY], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     })?;

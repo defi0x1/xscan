@@ -15,9 +15,10 @@ export interface Token {
   /** spark: closes of up to 30 minutes that had trades, oldest first. */
   address: string; symbol: string; name: string; dex: string | null; first_liq_at: N; status: string;
   price_usd: N; mcap_usd: N; liquidity_usd: N; volume_usd: N; swaps: N; /** Buy trades; sells = swaps - buys. */ buys?: N; buyers: N; sellers: N; wallets_complete: B;
+  /** Time of the numbers. */ stats_at?: N; /** Xscan no longer follows this token. */ archived?: boolean | null;
   /** Same-origin PNG path. */ logo?: string | null;
   /** Set by the token's creator, unchecked. */ website?: string | null; twitter?: string | null; telegram?: string | null;
-  change_5m: N; change_1h: N; change_6h?: N; quote_symbol?: string | null; spark: number[]; risk: Risk | null; flag: Flag | null;
+  change_5m: N; change_1h: N; change_6h?: N; /** Every change falls back to the change since the first trade when the token is younger. */ change_24h?: N; quote_symbol?: string | null; spark: number[]; risk: Risk | null; flag: Flag | null;
 }
 export interface Trade { at: number; is_buy: boolean; usd: number; price_usd: number; wallet: string | null; tx: string }
 export interface TokenDetail extends Token { pools: { id: string; dex: string; quote_symbol: string | null }[]; trades: Trade[] }
@@ -71,13 +72,13 @@ export async function get<R>(path: string, stop?: AbortSignal): Promise<R> {
 
 export interface Polled<R> { value?: R; /** performance.now() when the request for `value` started. */ at: number; error?: "missing" | "error" }
 /** Loads `path`, and again whenever `version` changes. One request at a time, so an old reply can never replace a newer one; a new path aborts the old request. */
-export function usePolled<R>(path: string, version: unknown): Polled<R> {
-  const [got, setGot] = useState<Polled<R> & { path: string }>({ path, at: 0 });
+export function usePolled<R>(path: string | null, version: unknown): Polled<R> {
+  const [got, setGot] = useState<Polled<R> & { path: string | null }>({ path, at: 0 });
   const run = useRef<{ stop: AbortController; busy: boolean }>(null);
   useEffect(() => { const r = { stop: new AbortController(), busy: false }; run.current = r; return () => r.stop.abort(); }, [path]);
   useEffect(() => {
     const r = run.current!, at = performance.now();
-    if (r.busy) return;
+    if (path == null || r.busy) return;
     r.busy = true;
     get<R>(path, r.stop.signal).then(
       (value) => { if (!r.stop.signal.aborted) setGot({ path, value, at }); },
@@ -102,12 +103,20 @@ function keep<I extends { address: string }>(old: I[] | undefined, next: I[]): I
 
 /** beat counts the ticks that really arrived. */
 export interface Live { lag: number | null; at: number; down: boolean; beat: number }
-export interface Data { feed?: Feed; /** performance.now() when the request for `feed` started. */ feedAt: number; record?: TrackRecord; /** Tokens already flagged when the page opened. */ seen?: Set<string>; error: boolean; live: Live; version: number }
+export interface Data { feed?: Feed; /** performance.now() when the request for `feed` started. */ feedAt: number; /** Tokens already flagged when the page opened. */ seen?: Set<string>; error: boolean; live: Live; version: number }
 
-/** Loads the feed (and the record while it is shown) after ticks: at most once per 5 s, never in a hidden tab. */
-export function useData(withRecord: boolean): Data {
+/** The track record, loaded by itself every 10 s while it is shown: its errors and delays never touch the feed. */
+export function useRecord(on: boolean): { record?: TrackRecord; failed: boolean } {
+  const [turn, setTurn] = useState(0);
+  useEffect(() => { if (!on) return; const id = setInterval(() => { if (!document.hidden) setTurn((n) => n + 1); }, 10000); return () => clearInterval(id); }, [on]);
+  const got = usePolled<TrackRecord>(on ? "/record" : null, turn), last = useRef<{ raw: TrackRecord; shown: TrackRecord }>(null);
+  if (got.value && got.value !== last.current?.raw) last.current = { raw: got.value, shown: { ...got.value, items: keep(last.current?.shown.items, got.value.items) } };
+  return { record: last.current?.shown, failed: !!got.error };
+}
+
+/** Loads the feed after ticks: at most once per 5 s, never in a hidden tab. */
+export function useData(): Data {
   const [data, setData] = useState<Data>({ feedAt: 0, error: false, live: { lag: null, at: 0, down: false, beat: 0 }, version: 0 });
-  const want = useRef(withRecord);
   const refresh = useRef(() => {});
   useEffect(() => {
     let stopped = false, busy = false, last = -Infinity, timer = 0, stop = () => {};
@@ -117,14 +126,13 @@ export function useData(withRecord: boolean): Data {
       busy = true; last = performance.now();
       const feedAt = last;
       try {
-        const [feed, record] = await Promise.all([get<Feed>("/tokens"), want.current ? get<TrackRecord>("/record") : undefined]);
+        const feed = await get<Feed>("/tokens");
         if (stopped) return;
         if (feed.now) skew = feed.now - Date.now() / 1000;
         setData((d) => ({
           error: false, feedAt, version: d.version + 1, live: { ...d.live, lag: feed.lag_secs, at: performance.now() },
           seen: d.seen ?? new Set(feed.tokens.filter((x) => x.flag).map((x) => x.address)),
           feed: { ...feed, tokens: keep(d.feed?.tokens, feed.tokens) },
-          record: record ? { ...record, items: keep(d.record?.items, record.items) } : d.record,
         }));
       } catch {
         if (!stopped) setData((d) => ({ ...d, error: true }));
@@ -147,10 +155,6 @@ export function useData(withRecord: boolean): Data {
     document.addEventListener("visibilitychange", visible);
     return () => { stopped = true; stop(); clearTimeout(timer); clearInterval(poll); document.removeEventListener("visibilitychange", visible); };
   }, []);
-  useEffect(() => {
-    want.current = withRecord;
-    if (withRecord) get<TrackRecord>("/record").then((record) => setData((d) => ({ ...d, record })), () => refresh.current());
-  }, [withRecord]);
   return data;
 }
 

@@ -217,7 +217,11 @@ struct Row {
     change_5m: Option<f64>,
     change_1h: Option<f64>,
     change_6h: Option<f64>,
+    change_24h: Option<f64>,
     spark: Vec<f64>,
+    stats_at: Option<i64>,
+    /// No longer followed: the numbers stand still at stats_at.
+    archived: bool,
     logo: Option<String>,
     website: Option<String>,
     twitter: Option<String>,
@@ -236,19 +240,23 @@ struct Flag {
     x_24h: Option<f64>,
 }
 
-/// Everything a Row needs; ?1 is now. `spark` jumps from the last swap of a minute to the last swap before
+/// Everything a Row needs; ?1 is now. A change over a period longer than the token's life starts at its first trade. `spark` jumps from the last swap of a minute to the last swap before
 /// that minute, so its cost is 30 index lookups however many swaps the pool has.
 const ROW_SQL: &str = "
 SELECT t.address, t.symbol, t.name, t.first_liq_at, t.status, t.risk,
   pr.logo IS NOT NULL AS has_logo, pr.website, pr.twitter, pr.telegram,
+  st.at AS stats_at,
+  t.first_liq_at < ?1 - 86400 AND (f.token IS NULL OR f.final_at IS NOT NULL) AS archived,
   st.dex, st.price_usd, st.mcap_usd, st.liquidity_usd, st.volume_usd, st.swaps, st.buys, st.buyers, st.sellers, st.wallets_complete,
   f.at AS flag_at, f.price_usd AS flag_price, f.mcap_usd AS flag_mcap, f.peak_price, f.price_24h,
-  (SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 300
-   ORDER BY at DESC, block DESC, log_index DESC LIMIT 1) AS price_5m,
-  (SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 3600
-   ORDER BY at DESC, block DESC, log_index DESC LIMIT 1) AS price_1h,
-  (SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 21600
-   ORDER BY at DESC, block DESC, log_index DESC LIMIT 1) AS price_6h,
+  COALESCE((SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 300
+            ORDER BY at DESC, block DESC, log_index DESC LIMIT 1), first.price_usd) AS price_5m,
+  COALESCE((SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 3600
+            ORDER BY at DESC, block DESC, log_index DESC LIMIT 1), first.price_usd) AS price_1h,
+  COALESCE((SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 21600
+            ORDER BY at DESC, block DESC, log_index DESC LIMIT 1), first.price_usd) AS price_6h,
+  COALESCE((SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 86400
+            ORDER BY at DESC, block DESC, log_index DESC LIMIT 1), first.price_usd) AS price_24h_ago,
   (SELECT quote FROM pools WHERE id = st.main_pool) AS quote,
   (WITH RECURSIVE closes(id) AS (
      SELECT (SELECT rowid FROM swaps WHERE pool = st.main_pool ORDER BY at DESC, block DESC, log_index DESC LIMIT 1)
@@ -260,7 +268,9 @@ SELECT t.address, t.symbol, t.name, t.first_liq_at, t.status, t.risk,
    SELECT json_group_array(price_usd) FROM
      (SELECT s.price_usd FROM closes JOIN swaps s ON s.rowid = closes.id ORDER BY s.at)) AS spark
 FROM tokens t LEFT JOIN stats st ON st.token = t.address LEFT JOIN flags f ON f.token = t.address
-  LEFT JOIN profiles pr ON pr.token = t.address ";
+  LEFT JOIN profiles pr ON pr.token = t.address
+  LEFT JOIN swaps first ON first.rowid =
+    (SELECT rowid FROM swaps WHERE pool = st.main_pool ORDER BY at, block, log_index LIMIT 1) ";
 
 fn logo_path(has_logo: bool, address: &str) -> Option<String> {
     has_logo.then(|| format!("/api/logo/{address}"))
@@ -279,7 +289,9 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
     let (price_usd, liquidity_usd) = (r.get("price_usd")?, r.get("liquidity_usd")?);
     let spark: Vec<f64> = serde_json::from_str(&r.get::<_, String>("spark")?).unwrap_or_default();
     // The last close is the price after the newest swap, so it is the current price of the main pool.
-    let change = |old: Option<f64>| Some((spark.last()? / old.filter(|p| *p > 0.0)? - 1.0) * 100.0);
+    // Swaps may go on after the numbers have stopped, and a change next to an old price would be wrong.
+    let archived = r.get::<_, Option<bool>>("archived")?.unwrap_or(false);
+    let change = |old: Option<f64>| Some((spark.last()? / old.filter(|p| *p > 0.0 && !archived)? - 1.0) * 100.0);
     let flag = match r.get("flag_at")? {
         None => None,
         Some(at) => {
@@ -295,6 +307,8 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
         }
     };
     Ok(Row {
+        stats_at: r.get("stats_at")?,
+        archived,
         logo: logo_path(r.get("has_logo")?, &address),
         website: r.get("website")?,
         twitter: r.get("twitter")?,
@@ -318,6 +332,7 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
         change_5m: change(r.get("price_5m")?),
         change_1h: change(r.get("price_1h")?),
         change_6h: change(r.get("price_6h")?),
+        change_24h: change(r.get("price_24h_ago")?),
         risk: r.get::<_, Option<String>>("risk")?.and_then(|j| serde_json::from_str(&j).ok()),
         spark,
         flag,
@@ -459,7 +474,9 @@ async fn candles(
         Some("60") => 60,
         Some("300") => 300,
         Some("900") => 900,
-        _ => return Err(ApiError::Client(StatusCode::BAD_REQUEST, "tf must be 60, 300 or 900")),
+        Some("3600") => 3600,
+        Some("14400") => 14400,
+        _ => return Err(ApiError::Client(StatusCode::BAD_REQUEST, "tf must be 60, 300, 900, 3600 or 14400")),
     };
     let candles = app
         .db(move |c| {
@@ -726,7 +743,7 @@ mod tests {
                 "address": A, "symbol": "AAA", "name": "AAA", "dex": "Uniswap V3", "first_liq_at": NOW - 7200,
                 "status": "watching", "price_usd": 4.0, "mcap_usd": 5000.0, "liquidity_usd": 20000.0, "volume_usd": 700.0,
                 "swaps": 9, "buyers": 4, "sellers": 3, "wallets_complete": false,
-                "logo": null, "website": null, "twitter": null, "telegram": null, "buys": 5, "quote_symbol": null, "change_6h": null, "change_5m": 100.0, "change_1h": 300.0, "spark": [1.0, 2.0, 4.0], "risk": risk,
+                "stats_at": 0, "archived": false, "logo": null, "website": null, "twitter": null, "telegram": null, "buys": 5, "quote_symbol": null, "change_6h": 300.0, "change_24h": 300.0, "change_5m": 100.0, "change_1h": 300.0, "spark": [1.0, 2.0, 4.0], "risk": risk,
                 "flag": { "at": NOW - 100, "price_usd": 2.0, "mcap_usd": 4000.0, "peak_x": 3.0, "now_x": 2.0, "x_24h": null },
             })
         );
@@ -826,6 +843,30 @@ mod tests {
         let v = s.json(&format!("/api/tokens/{A}/candles?tf=300")).await;
         assert_eq!(v, json!([candle(0, 5.0, 8.0, 3.0, 7.0, 50.0), last]));
         assert_eq!(s.json(&format!("/api/tokens/{B}/candles?tf=900")).await, json!([]));
+    }
+
+    #[tokio::test]
+    async fn archived_tokens_show_no_live_changes() {
+        let s = server().await;
+        for (address, flagged) in [(A, false), (B, true)] {
+            s.token(address, "T", NOW - 3 * DAY);
+            s.stats(address, 4.0, 20_000.0);
+            s.swap(&format!("main{address}"), address, NOW - 400, 0, 4.0);
+            s.swap(&format!("main{address}"), address, NOW - 5, 0, 8.0);
+            if flagged {
+                s.flag(address, NOW - 2 * DAY, 6.0, Some(5.0));
+            }
+            let v = s.json(&format!("/api/tokens/{address}")).await;
+            assert_eq!((&v["archived"], &v["price_usd"], &v["change_5m"]), (&json!(true), &json!(4.0), &Value::Null));
+            assert_eq!(v["stats_at"], json!(0));
+        }
+        assert_eq!(s.json(&format!("/api/tokens/{B}")).await["flag"]["x_24h"], json!(2.5));
+        // An open flag is still followed, however old the token is.
+        const C: &str = "0xcccccccccccccccccccccccccccccccccccccccc";
+        s.token(C, "C", NOW - DAY - 100);
+        s.stats(C, 4.0, 20_000.0);
+        s.flag(C, NOW - 100, 6.0, None);
+        assert_eq!(s.json(&format!("/api/tokens/{C}")).await["archived"], json!(false));
     }
 
     #[tokio::test]

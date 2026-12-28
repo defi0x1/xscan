@@ -38,6 +38,11 @@ export function fAge(secs: number, t: T): string {
   const s = Math.max(0, Math.floor(secs));
   return s < 60 ? t("s", { n: s }) : s < 3600 ? t("m", { n: Math.floor(s / 60) }) : s < 172800 ? t("h", { n: Math.floor(s / 3600) }) : t("d", { n: Math.floor(s / 86400) });
 }
+/** Two units, for a tooltip: "1h 12m". */
+export function fLong(secs: number, t: T): string {
+  const s = Math.max(0, Math.floor(secs));
+  return s < 3600 ? fAge(s, t) : t("h", { n: Math.floor(s / 3600) }) + " " + t("m", { n: Math.floor((s % 3600) / 60) });
+}
 export const short = (a: string) => (a.length > 12 ? a.slice(0, 6) + "…" + a.slice(-4) : a);
 const two = (n: number) => String(n).padStart(2, "0");
 export function clock(secs: number, seconds = false): string {

@@ -26,7 +26,7 @@ impl Config {
             okx: match (var("OKX_KEY"), var("OKX_SECRET"), var("OKX_PASSPHRASE")) {
                 (Some(key), Some(secret), Some(passphrase)) => Some(Okx { key, secret, passphrase }), _ => None },
             min_liq: num("MIN_LIQ", 10_000.0)?, min_buyers: num("MIN_BUYERS", 40)?, min_sellers: num("MIN_SELLERS", 10)?,
-            max_age_h: num("MAX_AGE_H", 6.0)?, backfill_blocks: num("BACKFILL_BLOCKS", 21_600)?,
+            max_age_h: num("MAX_AGE_H", 6.0)?, backfill_blocks: num("BACKFILL_BLOCKS", 86_400)?,
             watch_liq: num("WATCH_LIQ", 1_000.0)?, listen: var("LISTEN").unwrap_or("127.0.0.1:8090".into()),
         })
     }

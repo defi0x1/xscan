@@ -1,6 +1,6 @@
 import { CandlestickSeries, createChart, HistogramSeries, type IChartApi, type ISeriesApi, type Time, type UTCTimestamp } from "lightweight-charts";
 import { useEffect, useRef } from "react";
-import type { Candle, Flag } from "./api";
+import { type Candle, type Flag, now } from "./api";
 import { clock, dayClock, fPrice } from "./format";
 import { useT } from "./text";
 import { Icon } from "./ui";
@@ -9,7 +9,7 @@ const css = (name: string) => getComputedStyle(document.documentElement).getProp
 interface Parts { chart: IChartApi; candles: ISeriesApi<"Candlestick">; volume: ISeriesApi<"Histogram"> }
 
 /** Give it a new key per token and candle size: it then starts at the newest candles. */
-export default function Chart({ bars, flag, marked }: { bars: Candle[]; flag: Flag | null; /** Start of the candle that holds the flag, if there is one. */ marked: number | undefined }) {
+export default function Chart({ bars, flag, marked, range }: { /** Visible seconds up to now; 0 shows everything. */ range: number; bars: Candle[]; flag: Flag | null; /** Start of the candle that holds the flag, if there is one. */ marked: number | undefined }) {
   const box = useRef<HTMLDivElement>(null), parts = useRef<Parts>(null), t = useT(), priceName = t("flagPrice"), mark = useRef<HTMLDivElement>(null);
   const flagPrice = flag?.price_usd;
   useEffect(() => {
@@ -21,7 +21,7 @@ export default function Chart({ bars, flag, marked }: { bars: Candle[]; flag: Fl
       grid: { vertLines: { visible: false }, horzLines: { color: css("--line") } },
       crosshair: { vertLine: { color: grey, labelBackgroundColor: edge }, horzLine: { color: grey, labelBackgroundColor: edge } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.16, bottom: 0.24 } },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, tickMarkFormatter: (s: Time) => clock(s as number) },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, maxBarSpacing: 120, tickMarkFormatter: (s: Time) => clock(s as number) },
       localization: { timeFormatter: (s: Time) => dayClock(s as number) },
       handleScroll: { vertTouchDrag: false },
     });
@@ -31,7 +31,6 @@ export default function Chart({ bars, flag, marked }: { bars: Candle[]; flag: Fl
     parts.current = { chart, candles, volume };
     return () => { parts.current = null; chart.remove(); };
   }, []);
-  const started = useRef(false);
   useEffect(() => {
     const p = parts.current, last = bars.at(-1);
     if (!p || !last) return;
@@ -40,8 +39,21 @@ export default function Chart({ bars, flag, marked }: { bars: Candle[]; flag: Fl
     p.candles.applyOptions({ priceFormat: { type: "custom", formatter: (p: number) => (p < step ? "" : fPrice(p)), minMove: step } });
     p.candles.setData(bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })));
     p.volume.setData(bars.map((b) => ({ time: b.time as UTCTimestamp, value: b.volume, color: b.close >= b.open ? up : down })));
-    if (!started.current) { started.current = true; p.chart.timeScale().setVisibleLogicalRange({ from: Math.max(-2, bars.length - Math.round((box.current?.clientWidth ?? 700) / 8)), to: bars.length + 1 }); }
   }, [bars]);
+  // Keep the chosen period in view until the user drags or zooms. A period without enough candles shows them all: never blank space.
+  const moved = useRef(false);
+  useEffect(() => { moved.current = false; }, [range]);
+  useEffect(() => {
+    const p = parts.current;
+    if (!p || !bars.length || moved.current) return;
+    const scale = p.chart.timeScale(), first = range ? bars.findIndex((b) => b.time >= now() - range) : 0;
+    if (first > 0 && bars.length - first > 1) scale.setVisibleLogicalRange({ from: first - 0.5, to: bars.length }); else scale.fitContent();
+  }, [bars, range]);
+  useEffect(() => {
+    const el = box.current!, stop = () => { moved.current = true; };
+    el.addEventListener("wheel", stop, { passive: true }); el.addEventListener("pointerdown", stop);
+    return () => { el.removeEventListener("wheel", stop); el.removeEventListener("pointerdown", stop); };
+  }, []);
   useEffect(() => {
     const p = parts.current;
     if (!p || flagPrice == null) return;

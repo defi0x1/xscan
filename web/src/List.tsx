@@ -1,9 +1,9 @@
 import { memo, type MouseEvent, type ReactNode } from "react";
 import { type Limits, now, type RecordItem, type Token, useClock } from "./api";
-import { fAge, fNum, fPct, fUsd, fX, has, type Num, short, trend, usdPrice } from "./format";
+import { dayClock, fAge, fLong, fNum, fPct, fUsd, fX, has, type Num, short, trend, usdPrice } from "./format";
 import { plainClick, QUERY } from "./route";
 import { type Key, useT } from "./text";
-import { Avatar, Balance, Dex, Icon, isDead, RiskCell, Spark, Star, Tick, Tip } from "./ui";
+import { Avatar, Balance, Dex, Icon, isDead, liqWord, priceWord, RiskCell, Spark, Star, Tick, Tip } from "./ui";
 
 /* ---------- Columns ---------- */
 /** key (also the header text), cell class, sort value */
@@ -11,7 +11,7 @@ export type Col<I> = [Key, string, ((d: I) => Num)?];
 const TOKEN: Col<Token> = ["token", "c-token"], RISK: Col<Token> = ["risk", "risk"], SPARK: Col<Token> = ["trend", "spark"];
 const PRICE: Col<Token>[] = [["price", "price", (d) => d.price_usd]];
 const AGE: Col<Token>[] = [["age", "age", (d) => d.first_liq_at]];
-const MOVES: Col<Token>[] = [["ch5", "ch5", (d) => d.change_5m], ["ch1", "ch1", (d) => d.change_1h], ["ch6", "ch6", (d) => d.change_6h]];
+const MOVES: Col<Token>[] = [["ch5", "ch5", (d) => d.change_5m], ["ch1", "ch1", (d) => d.change_1h], ["ch6", "ch6", (d) => d.change_6h], ["ch24", "ch24", (d) => d.change_24h]];
 const SIZE: Col<Token>[] = [["mc", "mc", (d) => d.mcap_usd], ["liq", "liq", (d) => d.liquidity_usd], ["vol", "vol", (d) => d.volume_usd]];
 const WALLETS: Col<Token>[] = [["buyers", "c-bal", (d) => d.buyers], ["sellers", "c-bal", (d) => d.sellers]];
 export const NEW: Col<Token>[] = [TOKEN, ...PRICE, ...AGE, ...MOVES, SPARK, ...SIZE, ["txns", "txns", (d) => d.swaps], ...WALLETS, RISK];
@@ -58,7 +58,7 @@ export function Row({ d, className = "", n, starred, onOpen, onStar, children }:
     </div>
   );
 }
-export function TokenCell({ d, quote, dex, flagged, fresh }: { d: { address: string; symbol: string; name: string; logo?: string | null }; quote?: string | null; dex?: string | null; flagged?: boolean; fresh?: boolean }) {
+export function TokenCell({ d, quote, dex, flagged, fresh, archived }: { d: { address: string; symbol: string; name: string; logo?: string | null }; quote?: string | null; dex?: string | null; flagged?: boolean; fresh?: boolean; archived?: string }) {
   const t = useT();
   return (
     <div role="cell" className="c-token">
@@ -67,12 +67,13 @@ export function TokenCell({ d, quote, dex, flagged, fresh }: { d: { address: str
       <a href={"/t/" + d.address + QUERY} data-tip={d.name !== d.symbol ? d.name : undefined}>{d.symbol || short(d.address)}</a>
       {quote && <span className="quote">/{quote}</span>}
       {d.name !== d.symbol && <span className="name">{d.name}</span>}
+      {archived && <span className="old" data-tip={archived}>{t("archivedW")}</span>}
       {fresh && <span className="fresh">{t("fresh")}</span>}
       <Dex name={dex ?? null} />
     </div>
   );
 }
-const Move = ({ v, name, label }: { v: Num; name: string; label: string }) => <div role="cell" className={name + " " + (v && Math.abs(v) >= 0.05 ? trend(v) : "flat")} data-l={label}>{fPct(v)}</div>;
+const Move = ({ v, name, label, dead, hide, tip }: { v: Num; name: string; label: string; dead: boolean; hide: boolean; tip: string | undefined }) => <div role="cell" className={name + " " + (!dead && v && Math.abs(v) >= 0.05 ? trend(v) : "flat")} data-l={label} data-tip={tip}>{fPct(hide ? null : v)}</div>;
 
 export const FeedRow = memo(function FeedRow({ d, view, limits, fresh, ...row }: { d: Token; view: "real" | "new"; limits: Limits | undefined; /** Flagged since the page was opened. */ fresh: boolean } & RowProps) {
   const t = useT(), f = d.flag, real = view === "real";
@@ -80,19 +81,22 @@ export const FeedRow = memo(function FeedRow({ d, view, limits, fresh, ...row }:
   // Bright while new, grey later.
   const fresher = useClock(() => { const h = d.first_liq_at ? (now() - d.first_liq_at) / 3600 : 99; return h < 1 ? "a1" : h < 3 ? "a2" : h < 6 ? "a3" : "a4"; });
   const since = useClock(() => (f ? fAge(now() - f.at, t) : "–"));
-  const result = f?.x_24h ?? f?.now_x;
+  const result = f?.x_24h ?? f?.now_x, dead = isDead(d), still = dead || !!d.archived;
+  const life = d.first_liq_at ? now() - d.first_liq_at : Infinity;
+  const move = (span: number) => ({ dead: still, hide: !!d.archived, tip: !still && life < span ? t("sinceLaunch", { t: fLong(life, t) }) : undefined });
   return (
-    <Row d={d} className={(f ? "flagged" : "") + (isDead(d) ? " thin" : "")} {...row}>
-      <TokenCell d={d} quote={d.quote_symbol} dex={d.dex} flagged={!!f} fresh={fresh} />
-      <div role="cell" className="price"><Tick n={d.price_usd} v={usdPrice(d.price_usd)} /></div>
+    <Row d={d} className={(f ? "flagged" : "") + (still ? " thin" : "")} {...row}>
+      <TokenCell d={d} quote={d.quote_symbol} dex={d.dex} flagged={!!f} fresh={fresh} archived={d.archived ? (d.stats_at ? t("archivedAt", { t: dayClock(d.stats_at) }) : t("archived")) : undefined} />
+      <div role="cell" className="price"><Tick n={d.price_usd} v={usdPrice(d.price_usd)} />{still && has(d.price_usd) && d.swaps != null && <small>{t(priceWord(d))}</small>}</div>
       {real && <div role="cell" className="since">{since}</div>}
       <div role="cell" className={"age " + fresher}>{age}</div>
-      <Move v={d.change_5m} name="ch5" label={t("ch5")} />
-      <Move v={d.change_1h} name="ch1" label={t("ch1")} />
-      <Move v={d.change_6h} name="ch6" label={t("ch6")} />
+      <Move v={d.change_5m} name="ch5" label={t("ch5")} {...move(300)} />
+      <Move v={d.change_1h} name="ch1" label={t("ch1")} {...move(3600)} />
+      <Move v={d.change_6h} name="ch6" label={t("ch6")} {...move(21600)} />
+      <Move v={d.change_24h} name="ch24" label={t("ch24")} {...move(86400)} />
       <Spark points={d.spark} />
       <div role="cell" className="mc" data-l={t("mc")}><Tick n={d.mcap_usd} v={fUsd(d.mcap_usd)} /></div>
-      <div role="cell" className="liq" data-l={t("liqS")}>{fUsd(d.liquidity_usd)}</div>
+      {dead ? <div role="cell" className="liq" data-tip={t("poolHolds", { v: fUsd(d.liquidity_usd) })}>{t(liqWord(d))}</div> : <div role="cell" className="liq" data-l={t("liqS")}>{fUsd(d.liquidity_usd)}</div>}
       <div role="cell" className="vol" data-l={t("vol")}>{fUsd(d.volume_usd)}</div>
       {!real && <div role="cell" className="txns" data-tip={has(d.buys) && has(d.swaps) ? t("buysSells", { b: fNum(d.buys), s: fNum(Math.max(0, d.swaps - d.buys)) }) : undefined}>{fNum(d.swaps)}</div>}
       <div role="cell" className="c-bal"><Balance d={d} limits={limits} /></div>
