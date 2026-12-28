@@ -1,3 +1,4 @@
+import { boostLimits } from "./boostLimits";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { get, NotFound, now, type Token, useClock } from "./api";
 import { dayClock, fAge, fLong, fNum, fUsd, has, short } from "./format";
@@ -54,13 +55,6 @@ function refusal(d: Token): Key | null {
   // The Trending bar only takes tokens of the last 24 hours, so there is nothing to sell.
   if (d.imported || (d.first_liq_at ?? 0) + 86400 <= now()) return "bOld";
   return null;
-}
-
-/** What could keep a paid boost out of the Trending bar. The buyer reads it before paying. */
-function limit(d: Token, hours: number, t: ReturnType<typeof useT>): string | null {
-  const left = (d.first_liq_at ?? 0) + 86400 - now();
-  if (d.wallets_1h != null && d.wallets_1h < 5) return t("bFew", { n: d.wallets_1h });
-  return left < hours * 3600 ? t("bSoon", { t: fLong(left, t) }) : null;
 }
 
 /* ---------- Token page ---------- */
@@ -180,6 +174,7 @@ export function BoostDialog({ d, open, page, onLive }: { onLive: () => void; /**
   }, [step, d.address]);
 
   if (!info || !pack) return null;
+  const { few, soon } = boostLimits(d.wallets_1h, (d.first_liq_at ?? 0) + 86400 - now(), pack.hours);
   const why = refusal(d), close = () => box.current?.close(), priced = has(info.okb_usd) && info.okb_usd > 0;
   const okb = (p: Pack) => (priced ? okbText(okbFor(p.usd, info.okb_usd!)) + " OKB" : "–");
   const terms = <div className="b-terms"><p>{t("bRefund")}</p><p>{t("bFees")} <Out href={EXPLORER + "address/" + info.treasury}>{t("bWallet")}</Out></p></div>;
@@ -200,7 +195,8 @@ export function BoostDialog({ d, open, page, onLive }: { onLive: () => void; /**
       <div><h3>{t("bGetH")}</h3><ul className="yes">{(["bGet1", "bGet2", "bGet3"] as const).map((k) => <li key={k}><Icon name="check" />{t(k, { n: fNum(info.golden_from) })}</li>)}</ul></div>
       <div><h3>{t("bNotH")}</h3><ul>{(["bNot1", "bNot2", "bNot3"] as const).map((k) => <li key={k}><Icon name="close" />{t(k)}</li>)}</ul></div>
     </div>
-    {limit(d, pack.hours, t) && <p className="b-note">{limit(d, pack.hours, t)}</p>}
+    {few != null && <p className="b-note">{t("bFew", { n: few })}</p>}
+    {soon != null && <p className="b-note">{t("bSoon", { t: fLong(soon, t) })}</p>}
     {terms}
     {!priced && <p className="b-note">{t("bErrPriceP")}</p>}
     <button type="button" className="btn b-go" disabled={!priced} onClick={() => setStep({ at: "wallets" })}>{t("bNext", { n: fNum(pack.boosts), o: okb(pack) })}</button>
