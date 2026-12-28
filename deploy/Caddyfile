@@ -1,0 +1,6 @@
+xscan.example.com {
+	# The event stream must not wait in a compression buffer.
+	@compress not path /api/events
+	encode @compress zstd gzip
+	reverse_proxy 127.0.0.1:8090
+}

@@ -1,0 +1,243 @@
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { Limits, Risk, Token } from "./api";
+import { fNum, fShare, has, short } from "./format";
+import { type T, useT } from "./text";
+
+/* ---------- Icons: filled shapes on a 16 grid, or strokes with class "ln" ---------- */
+const PATH = {
+  flag: "M3 1h1.6v14H3zM5.8 2H14l-2.4 3.7L14 9.4H5.8z",
+  spark: "M8 1l1.7 5.3L15 8l-5.3 1.7L8 15l-1.7-5.3L1 8l5.3-1.7z",
+  record: "M1.5 14.5h13M3.5 12V8M8 12V2.5M12.5 12V5.5",
+  star: "M8 1.6l1.95 4.1 4.45.6-3.25 3.1.8 4.45L8 11.7l-3.95 2.15.8-4.45L1.6 6.3l4.45-.6z",
+  search: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.8 10.8 14.5 14.5",
+  copy: "M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3",
+  filter: "M2 4.5h12M4.5 8h7M7 11.5h2",
+  back: "M10 2.5 4.5 8l5.5 5.5",
+  close: "M4 4l8 8M12 4l-8 8",
+  bars: "M2.5 13.5V9M8 13.5v-11M13.5 13.5V6",
+  globe: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM1.5 8h13M8 1.5c4 4 4 9 0 13M8 1.5c-4 4-4 9 0 13",
+  x: "M3 2.5l10 11M12.5 2.5l-9 11",
+  plane: "M14 2.5 1.5 7.5l4 1.8L14 2.5zM5.5 9.3V14l2.6-3M14 2.5l-2 10.5-3.9-2.4",
+  swap: "M5 13V3M2 6l3-3 3 3M11 3v10M8 10l3 3 3-3",
+  up: "M8 13.5v-11M3.5 7 8 2.5 12.5 7",
+  clock: "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 4.5V8l2.5 1.5",
+} as const;
+const FILLED = new Set<string>(["flag", "spark"]);
+export const Icon = ({ name, className = "" }: { name: keyof typeof PATH; className?: string }) => (
+  <svg className={"ic " + (FILLED.has(name) ? "" : "ln ") + className} viewBox="0 0 16 16" aria-hidden="true"><path d={PATH[name]} /></svg>
+);
+export const Mark = () => (
+  <svg className="mark" viewBox="0 0 24 24" aria-hidden="true"><rect className="m-tile" width="24" height="24" rx="6" /><path className="m-x" d="M7 6l10 12M17 6L7 18" /><path className="m-cut" d="M3 12h18" /></svg>
+);
+
+/** A plain-words explanation on hover, keyboard focus or tap. Any element can also carry data-tip itself. */
+export const Tip = ({ text, children, focusable, className = "" }: { text: string; children: ReactNode; focusable?: boolean; className?: string }) => <span className={"tip " + className} data-tip={text} tabIndex={focusable ? 0 : undefined}>{children}</span>;
+
+/** Draws the one tooltip of the page, for every element with data-tip. */
+export function TipLayer() {
+  const [tip, setTip] = useState<{ text: string; left: number; top?: number; bottom?: number } | null>(null);
+  useEffect(() => {
+    let from: Element | null = null;
+    const hide = () => { from?.removeAttribute("aria-describedby"); from = null; setTip(null); };
+    const show = (target: EventTarget | null) => {
+      const el = target instanceof Element ? target.closest("[data-tip]") : null, text = el?.getAttribute("data-tip");
+      if (el === from) return;
+      hide();
+      if (!el || !text) return;
+      from = el; el.setAttribute("aria-describedby", "tipbox");
+      const r = el.getBoundingClientRect(), left = Math.max(8, Math.min(innerWidth - 278, r.left + r.width / 2 - 135));
+      setTip(r.bottom > innerHeight - 170 ? { text, left, bottom: innerHeight - r.top + 8 } : { text, left, top: r.bottom + 8 });
+    };
+    const over = (e: PointerEvent) => { if (e.pointerType === "mouse") show(e.target); };
+    const focus = (e: FocusEvent) => { if ((e.target as Element).matches(":focus-visible")) show(e.target); };
+    const click = (e: MouseEvent) => { const el = (e.target as Element).closest("[data-tip][tabindex]"); if (el) show(el); else hide(); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") hide(); };
+    const list: [string, (e: never) => void][] = [["pointerover", over], ["focusin", focus], ["focusout", hide], ["click", click], ["keydown", key], ["scroll", hide]];
+    for (const [n, f] of list) document.addEventListener(n, f as EventListener, n === "scroll");
+    return () => { for (const [n, f] of list) document.removeEventListener(n, f as EventListener, n === "scroll"); };
+  }, []);
+  return tip && createPortal(<span role="tooltip" id="tipbox" className="tipbox" style={{ left: tip.left, top: tip.top, bottom: tip.bottom }}><span>{tip.text}</span></span>, document.body);
+}
+
+/** A value whose cell is tinted green or red for a moment when the number behind it goes up or down. Never on the first render. */
+export function Tick({ n, v }: { n: number | null | undefined; v: string }) {
+  const last = useRef(n), move = useRef({ dir: "", count: 0 });
+  if (n !== last.current) {
+    if (n != null && last.current != null) move.current = { dir: n > last.current ? " rise" : " fall", count: move.current.count + 1 };
+    last.current = n;
+  }
+  return <span className="val">{v}{move.current.dir && <i key={move.current.count} className={"tint" + move.current.dir} aria-hidden="true" />}</span>;
+}
+
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+/** Closes of the last minutes with trades. The newest point slides to its new value. */
+export function Spark({ points }: { points: number[] }) {
+  const line = useRef<SVGPolylineElement>(null), last = points.at(-1), from = useRef(last);
+  useEffect(() => {
+    if (last == null) return;
+    const start = from.current ?? last, body = points.slice(0, -1);
+    const draw = (end: number) => {
+      from.current = end;
+      const all = [...body, end], lo = Math.min(...all), span = Math.max(...all) - lo;
+      line.current?.setAttribute("points", all.length < 2 ? "" : all.map((p, i) => `${((i / (all.length - 1)) * 100).toFixed(1)},${(span ? 22 - ((p - lo) / span) * 20 : 12).toFixed(1)}`).join(" "));
+    };
+    if (start === last || calm.matches) return draw(last);
+    let frame = 0;
+    const began = performance.now(), step = (time: number) => {
+      const k = Math.max(0, Math.min(1, (time - began) / 600));
+      draw(k === 1 ? last : start + (last - start) * (1 - (1 - k) ** 3));
+      if (k < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [points, last]);
+  return <div role="cell" className="spark"><svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><polyline ref={line} /></svg></div>;
+}
+
+/** Placeholder picture drawn from the address: a muted tile, one shape and the first character. */
+function Tile({ address, symbol }: { address: string; symbol: string }) {
+  const n = parseInt(address.slice(2, 10), 16) || 0, hue = n % 360, shape = (n >> 9) % 4, turn = ((n >> 12) % 4) * 90;
+  const first = [...(symbol || address.slice(2))][0]?.toUpperCase();
+  return (
+    <svg className="ava" viewBox="0 0 28 28" aria-hidden="true">
+      <rect width="28" height="28" fill={`hsl(${hue} 42% 29%)`} />
+      <g fill={`hsl(${(hue + 35) % 360} 46% 40%)`} transform={`rotate(${turn} 14 14)`}>
+        {shape === 0 && <circle cx="22" cy="22" r="15" />}
+        {shape === 1 && <path d="M0 28 28 0v28z" />}
+        {shape === 2 && <path d="M0 14h28v14H0z" />}
+        {shape === 3 && <path d="M0 0h14v14H0zM14 14h14v14H14z" />}
+      </g>
+      <text x="14" y="19" textAnchor="middle">{first}</text>
+    </svg>
+  );
+}
+/** The token's logo, or the placeholder tile when there is none or it does not load. */
+export function Avatar({ d }: { d: { address: string; symbol: string; logo?: string | null } }) {
+  const [broken, setBroken] = useState<string>();
+  if (!d.logo?.startsWith("/api/logo/") || d.logo === broken) return <Tile address={d.address} symbol={d.symbol} />;
+  const src = d.logo;
+  return <img className="ava" src={src} alt="" width={28} height={28} loading="lazy" decoding="async" onError={() => setBroken(src)} />;
+}
+/** An address as quiet text; click to copy, with the result shown in place. */
+export function CopyAddress({ address, full }: { address: string; full?: boolean }) {
+  const t = useT(), [done, setDone] = useState<boolean | null>(null);
+  useEffect(() => { if (done == null) return; const id = setTimeout(() => setDone(null), 1600); return () => clearTimeout(id); }, [done]);
+  return (
+    <button type="button" className={"ca" + (full ? " full" : "")} aria-label={t("copy", { a: address })} onClick={() => copyText(address).then(setDone)}>
+      <span>{full ? address : short(address)}</span>{done == null ? <Icon name="copy" /> : <b role="status">{t(done ? "copied" : "copyFail")}</b>}
+    </button>
+  );
+}
+/** Links the token's creator entered. */
+export function Social({ d }: { d: Token }) {
+  const t = useT();
+  const links = ([["globe", d.website, "website"], ["x", d.twitter, "xName"], ["plane", d.telegram, "tgName"]] as const).filter(([, url]) => url && /^https?:\/\//i.test(url));
+  return links.length > 0 && <span className="social">{links.map(([icon, url, name]) => <a key={icon} href={url!} target="_blank" rel="noopener noreferrer nofollow" aria-label={t(name)} data-tip={t(name) + ". " + t("unvetted")}><Icon name={icon} /></a>)}</span>;
+}
+export function Star({ on, symbol, onClick, label }: { on: boolean; symbol: string; onClick: () => void; label?: string }) {
+  const t = useT();
+  return <button type="button" className={"star" + (on ? " on" : "")} aria-pressed={on} aria-label={t(on ? "unstar" : "star", { s: symbol })} onClick={(e) => { e.stopPropagation(); onClick(); }}><Icon name="star" />{label}</button>;
+}
+const DEX: Record<string, string> = { "Uniswap V2": "v2", "Uniswap V3": "v3", "Uniswap V4": "v4", PotatoSwap: "po" };
+/** "Uniswap V3" becomes "Uni V3" in the narrow badge. */
+export const Dex = ({ name }: { name: string | null }) => (name ? <span className={"dex " + (DEX[name] ?? "")} data-tip={name}>{name.replace("Uniswap", "Uni").replace("PotatoSwap", "Potato")}</span> : null);
+
+export async function copyText(s: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(s); return true; } catch {
+    // The clipboard API needs HTTPS or localhost.
+    const a = document.createElement("textarea"), focus = document.activeElement as HTMLElement | null;
+    a.value = s; a.style.position = "fixed"; a.style.opacity = "0";
+    document.body.append(a); a.select();
+    const ok = document.execCommand("copy");
+    a.remove(); focus?.focus();
+    return ok;
+  }
+}
+
+/** Four digits do not fit beside the bar; the exact count is in the title. */
+const fCount = (n: number) => (n < 1000 ? String(n) : n < 9950 ? (n / 1000).toFixed(1) + "K" : Math.round(n / 1000) + "K");
+
+/** Bar length for a wallet count. Square root, one scale for both sides, full at 300. */
+const reach = (n: number) => Math.min(1, Math.sqrt(n / 300)) * 100 + "%";
+
+/** Distinct buyer wallets grow to the left, seller wallets to the right. A side is hollow until it reaches the flag limit (the notch). */
+export function Balance({ d, limits, big }: { d: Token; limits: Limits | undefined; big?: boolean }) {
+  const t = useT(), { buyers, sellers } = d, partial = d.wallets_complete === false, size = big ? " big" : "";
+  // Wallets of pools under $1,000 are not looked up, so an empty unfinished count there is missing data, not a zero.
+  if (buyers == null || sellers == null || (partial && !buyers && !sellers && isDead(d))) return <div className={"bal nodata" + size}>{t("noData")}</div>;
+  if (partial && !buyers && !sellers) return <div className={"bal nodata" + size}>{t("counting")}</div>;
+  const side = (n: number, min: number | undefined, name: string) => (
+    <div className={"half " + name + (min != null && n >= min ? " met" : "")}>
+      {n > 0 && <i className="fill" style={{ width: reach(n) }} />}
+      {min != null && <i className="notch" style={name === "l" ? { right: reach(min) } : { left: reach(min) }} />}
+    </div>
+  );
+  const plus = partial ? "+" : "";
+  return (
+    <div className={"bal" + size + (partial ? " part" : "")} data-tip={(partial ? t("atLeast") : "") + t("balLabel", { b: buyers, s: sellers })}>
+      <span className="b">{fCount(buyers) + plus}</span>
+      <div className="track" aria-hidden="true">{side(buyers, limits?.min_buyers, "l")}{side(sellers, limits?.min_sellers, "rt")}</div>
+      <span className="s">{fCount(sellers) + plus}</span>
+    </div>
+  );
+}
+
+/* ---------- Risk ---------- */
+const CHECKS = ["honeypot", "cannot_buy", "cannot_sell_all", "buy_tax_pct", "sell_tax_pct", "mintable", "verified", "top10_pct", "dev_pct", "dev_rug_count"] as const;
+const about = (r: Partial<Risk>) => (r.top10_approx ? "~" : "");
+export const isDead = (d: Token) => has(d.liquidity_usd) && d.liquidity_usd < 1000;
+
+/** One set of limits for the row, the list and the filter. */
+const TAX = 5, TOP10 = 30, DEV = 5;
+export const riskLevel = (d: Token) => riskShort(d, (k) => k)[0];
+
+/** The one thing to say about risk in a row: class, text, number of further warnings. */
+function riskShort(d: Token, t: T): [string, string, number] {
+  const r: Partial<Risk> = d.risk ?? {}, tax = Math.max(r.buy_tax_pct ?? 0, r.sell_tax_pct ?? 0), warn: string[] = [];
+  if (r.honeypot) return ["hard", t("honeypot"), 0];
+  if (r.cannot_sell_all) return ["hard", t("cantSell"), 0];
+  if (r.cannot_buy) return ["hard", t("cantBuy"), 0];
+  if (d.flag && isDead(d)) return ["hard", t("drained"), 0];
+  if (tax > TAX) warn.push(t("tax", { n: fShare(tax) }));
+  if (r.dev_rug_count) warn.push(t("rugs", { n: r.dev_rug_count }));
+  if (has(r.dev_pct) && r.dev_pct > DEV) warn.push(t("dev", { n: fShare(r.dev_pct) }));
+  if (has(r.top10_pct) && r.top10_pct > TOP10) warn.push(t("top", { n: about(r) + fShare(r.top10_pct) }));
+  if (r.mintable) warn.push(t("mint"));
+  if (r.verified === false) warn.push(t("unver"));
+  if (r.rwa) warn.push(t("stock"));
+  if (warn[0]) return ["warn", warn[0], warn.length - 1];
+  const known = CHECKS.filter((k) => r[k] != null).length;
+  if (!known) return ["nd", t("noData"), 0];
+  // "No warnings" only when every check has an answer.
+  return known === CHECKS.length ? ["none", t("noWarn"), 0] : ["part", t("checked", { n: known, m: CHECKS.length }), 0];
+}
+export function RiskCell({ d }: { d: Token }) {
+  const t = useT(), [level, text, more] = riskShort(d, t);
+  return <div role="cell" data-l={t("risk")} className={"risk " + level}><span>{text}</span>{more > 0 && <em>+{more}</em>}</div>;
+}
+
+export function RiskList({ d }: { d: Token }) {
+  const t = useT(), r: Partial<Risk> = d.risk ?? {};
+  const row = (label: string, value: ReactNode, level = "") => <li key={label} className={level}><span>{label}</span><b>{value}</b></li>;
+  const yesNo = (label: string, v: boolean | null | undefined, bad: boolean, level: string) => row(label, v == null ? t("noData") : t(v ? "yes" : "no"), v == null ? "na" : v === bad ? level : "");
+  const not = (v: boolean | null | undefined) => (v == null ? null : !v);
+  const tax = (label: string, v: number | null | undefined) => row(label, v == null ? t("noData") : fShare(v), v == null ? "na" : v > TAX ? "warn" : "");
+  const share = (label: string, v: number | null | undefined, limit: number, prefix = "") => row(label, v == null ? t("na") : prefix + fShare(v), v == null ? "na" : v > limit ? "warn" : "");
+  return (
+    <ul className="risks">
+      {isDead(d) && row(t("kPool"), t("under1k"), "hard")}
+      {yesNo(t("kHoney"), r.honeypot, true, "hard")}
+      {yesNo(t("kBuy"), not(r.cannot_buy), false, "hard")}
+      {yesNo(t("kSell"), not(r.cannot_sell_all), false, "hard")}
+      {tax(t("kBt"), r.buy_tax_pct)}
+      {tax(t("kSt"), r.sell_tax_pct)}
+      {yesNo(t("kMint"), r.mintable, true, "warn")}
+      {yesNo(t("kVer"), r.verified, false, "warn")}
+      {share(t("kTop"), r.top10_pct, TOP10, about(r))}
+      {share(t("kDev"), r.dev_pct, DEV)}
+      {row(t("kRug"), r.dev_rug_count == null ? t("na") : fNum(r.dev_rug_count), r.dev_rug_count == null ? "na" : r.dev_rug_count > 0 ? "warn" : "")}
+      {r.rwa && row(t("kStock"), t("yes"), "warn")}
+    </ul>
+  );
+}
