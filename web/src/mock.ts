@@ -72,7 +72,7 @@ export const mock: Api = (() => {
   /* Boosts. &boost=off hides the feature, &boost=noprice removes the OKB price, &wallet=none finds no wallet. */
   const CONTRACT = '0xb0057b0057b0057b0057b0057b0057b0057b0057', TREASURY = '0x5afe5afe5afe5afe5afe5afe5afe5afe5afe5afe', DAY = 86400;
   const PACKS = [{ boosts: 10, usd: 10, hours: 12 }, { boosts: 50, usd: 50, hours: 24 }, { boosts: 200, usd: 200, hours: 24 }], paid = [];
-  const pay = (k, boosts, ago) => paid.unshift({ token: k.address, symbol: k.symbol, logo: null, payer: wallet(), usd: boosts, boosts, at: sec() - ago, ends_at: sec() - ago + (boosts < 50 ? DAY / 2 : DAY), tx: '0x' + hex(64) });
+  const pay = (k, boosts, ago, tx = '0x' + hex(64)) => paid.unshift({ token: k.address, symbol: k.symbol, logo: null, payer: wallet(), usd: boosts, boosts, at: sec() - ago, ends_at: sec() - ago + (boosts < 50 ? DAY / 2 : DAY), tx });
   { const real = tokens.filter((k) => k.liq > 1000 && k.flag); [[real[4], 10, 20000], [real[2], 10, 9000], [real[2], 50, 5200], [real[1], 200, 1500], [real[1], 10, 600]].forEach(([k, n, ago]) => k && pay(k, n, ago)); }
   /** The server's own formula, on the sample trades. */
   const withTrending = (rows) => {
@@ -98,7 +98,7 @@ export const mock: Api = (() => {
       if (method === 'eth_getBalance') return how === 'poor' ? '0x1' : '0x8ac7230489e80000';
       if (method === 'eth_getTransactionReceipt') return receipts.get(params[0]) ?? null;
       if (method === 'eth_sendTransaction') { await later(null, 1800); if (how === 'reject') no(4001, 'User rejected the request'); const { data, value } = params[0], hash = '0x' + hex(64), k = tokens.find((x) => x.address === '0x' + data.slice(-40));
-        setTimeout(() => { receipts.set(hash, { status: how === 'fail' ? '0x0' : '0x1' }); if (how !== 'fail' && k) pay(k, Math.round(Number(BigInt(value)) / 1e18 * 48.21), 0); }, 4000); return hash; }
+        setTimeout(() => { receipts.set(hash, { status: how === 'fail' ? '0x0' : '0x1' }); if (how !== 'fail' && k) pay(k, Math.round(Number(BigInt(value)) / 1e18 * 48.21), 0, hash); }, 4000); return hash; }
       no(-32601, 'Unknown method ' + method);
     } } }; };
   mockWallets = PARAMS.get('wallet') === 'none' ? [] : [fake('Works (starts on Ethereum)', 'ok'), fake('Says no', 'reject'), fake('Has no OKB', 'poor'), fake('Stays on another network', 'chain'), fake('Fails on chain', 'fail')];
@@ -123,6 +123,7 @@ export const mock: Api = (() => {
       if (state === 'error') throw new Error('mock');
       const n = sec(), m = /^\/tokens\/(0x[0-9a-f]{40})(\/candles\?tf=(\d+))?$/.exec(path);
       if (path === '/tokens') return wait({ now: n, block: 48211730 + ticks * 5, lag_secs: lag(), okb_usd: 48.21, limits: LIM, tokens: withTrending(tokens.map(row)).sort((a, b) => b.first_liq_at - a.first_liq_at) });
+      if (path.startsWith('/boosts/')) return wait(paid.filter((x) => x.tx === path.slice(8)).map(({ token, boosts }) => ({ token, boosts })));
       if (path === '/boosts') return wait(PARAMS.get('boost') === 'off' ? { enabled: false } : { enabled: true, contract: CONTRACT, treasury: TREASURY, chain_id: 196, okb_usd: PARAMS.get('boost') === 'noprice' ? null : 48.21, usd_per_boost: 1, packs: PACKS, golden_from: 200, total_usd: paid.reduce((s, x) => s + x.usd, 0), total_okb: paid.reduce((s, x) => s + x.usd, 0) / 48.21, count: paid.length, recent: paid.slice(0, 20) });
       if (path === '/record') {
         const items = [...tokens.filter((k) => k.flag).map((k) => { const r = row(k); return { address: k.address, symbol: k.symbol, name: k.name, at: r.flag.at, mcap_usd: r.flag.mcap_usd, peak_x: r.flag.peak_x, now_x: r.flag.now_x, x_24h: null }; }), ...old].sort((a, b) => b.at - a.at), f = items.filter((x) => x.x_24h != null);

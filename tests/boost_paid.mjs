@@ -1,0 +1,17 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { outcome } from "../web/src/boostPaid.ts";
+const T = "0xaa", U = "0xbb";
+
+test("a boost by somebody else does not make a pending payment live", () => {
+  assert.equal(outcome([], T, 260), null);
+  assert.equal(outcome(null, T, 260), null);
+  assert.equal(outcome([{ token: U, boosts: 50 }], T, 260), null);
+});
+test("live even when an older boost ends at the same moment", () => {
+  assert.deepEqual(outcome([{ token: T, boosts: 10 }], T, 10), { at: "live", boosts: 10 });
+});
+test("counted, but the token does not show boosts", () => {
+  assert.deepEqual(outcome([{ token: T, boosts: 50 }], T, 0), { at: "hidden", boosts: 50 });
+  assert.equal(outcome([{ token: T, boosts: 50 }], T, null), null);
+});

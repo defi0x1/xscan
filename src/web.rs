@@ -102,6 +102,7 @@ fn router(ctx: Ctx, latest: watch::Receiver<Latest>, imports: Arc<Imports>, trea
         .route("/api/logo/{address}", get(logo))
         .route("/api/record", get(record))
         .route("/api/boosts", get(boosts))
+        .route("/api/boosts/{tx}", get(boost_payment))
         .route("/api/events", get(events))
         .fallback(static_file)
         .layer(middleware::map_response(|mut res: Response| async {
@@ -725,6 +726,23 @@ struct BoostItem {
     tx: String,
 }
 
+/// What one transaction paid for; empty until the server has read it. The page waits for its own payment with this:
+/// `recent` can move past it.
+async fn boost_payment(State(app): State<Arc<App>>, Path(tx): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    if app.ctx.cfg.boost_contract.is_none() {
+        return Ok(Json(json!([])));
+    }
+    let tx = tx.to_lowercase();
+    let paid = app
+        .db(move |c| {
+            let mut st = c.prepare_cached("SELECT token, boosts FROM boosts WHERE tx = ?1 ORDER BY log_index")?;
+            let rows = st.query_map([tx], |r| Ok(json!({ "token": r.get::<_, String>(0)?, "boosts": r.get::<_, i64>(1)? })))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    Ok(Json(json!(paid)))
+}
+
 async fn boosts(State(app): State<Arc<App>>) -> ApiResult<Response> {
     let (Some(contract), Some(treasury)) = (&app.ctx.cfg.boost_contract, &app.treasury) else {
         return Ok(Json(json!({ "enabled": false })).into_response());
@@ -1048,6 +1066,11 @@ mod tests {
             json!({ "token": B, "symbol": null, "logo": null, "payer": "0xpayer", "usd": 25.0, "boosts": 25, "at": NOW - 50, "ends_at": NOW - 50 + DAY, "tx": "b20" })
         );
         assert_eq!((&recent[1]["symbol"], &recent[1]["tx"]), (&json!("AAA"), &json!("b19")));
+
+        // b0 is number 21: gone from the list, still found by itself. In capitals too, as some wallets write a hash.
+        assert!(recent.iter().all(|x| x["tx"] != "b0"));
+        assert_eq!(s.json("/api/boosts/B0").await, json!([{ "token": A, "boosts": 10 }]));
+        assert_eq!(s.json("/api/boosts/b99").await, json!([]));
     }
 
     /// Whatever is still in the table from when the feature was on.
@@ -1058,6 +1081,7 @@ mod tests {
         s.stats(A, 1.0, 5_000.0);
         s.boost(A, NOW, 200);
         assert_eq!(s.json("/api/boosts").await, json!({ "enabled": false }));
+        assert_eq!(s.json("/api/boosts/b0").await, json!([]));
         assert_eq!(s.json("/api/tokens").await["tokens"][0]["boosts"], 0);
         assert_eq!(s.json(&format!("/api/tokens/{A}")).await["boost_ends_at"], Value::Null);
     }

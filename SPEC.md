@@ -112,6 +112,7 @@ GET /api/boosts -> { enabled: false } without BOOST_CONTRACT, else { enabled: tr
         packs:[{ boosts, usd, hours }], golden_from, total_usd, total_okb, count (these three over all payments, also too small ones),
         recent:[{ token, symbol (null when unknown), logo, payer, usd, boosts, at, ends_at, tx }] } last 20 that bought boosts, whether or not
         the token qualifies. Rebuilt per tick.
+GET /api/boosts/{tx} -> [{ token, boosts }] that this transaction paid for, [] until the server has read it (0 boosts when too small)
 GET /api/events -> SSE, event "tick", data { block, now, lag_secs }, after each collector tick. The browser then refetches.
 The React + TypeScript + Vite app in web/ builds to web/dist, which is embedded in the binary and served at /. Unknown non-API paths return index.html.
 

@@ -4,6 +4,7 @@ import { get, NotFound, now, type Token, useClock } from "./api";
 import { dayClock, fAge, fLong, fNum, fUsd, has, short } from "./format";
 import { type Key, LangContext, useT } from "./text";
 import { Avatar, CopyAddress, copyText, Icon, isDead } from "./ui";
+import { outcome } from "./boostPaid";
 import { balanceOf, connect, currentAccount, findWallets, isAddress, moveToChain, okbFor, okbText, onChain, type Problem, sendBoost, succeeded, type Wallet, WalletError } from "./wallet";
 import "./boost.css";
 
@@ -91,7 +92,7 @@ type Trouble = Problem | "price" | "off" | "load";
 type Step =
   | { at: "pack" } | { at: "wallets" } | { at: "connecting"; wallet: Wallet }
   | { at: "review"; quote: Quote; changed?: boolean } | { at: "checking" | "confirm"; quote: Quote }
-  | { at: "sent"; quote: Quote; hash: string; before: number } | { at: "live"; quote: Quote; hash: string }
+  | { at: "sent"; quote: Quote; hash: string } | { at: "live" | "hidden"; quote: Quote; hash: string; boosts: number }
   | { at: "error"; why: Trouble; detail?: string; hash?: string; quote?: Quote };
 const TROUBLE: Record<Trouble, [Key, Key]> = {
   rejected: ["bErrRejH", "bErrRejP"], funds: ["bErrFundH", "bErrFundP"], chain: ["bErrChainH", "bErrChainP"], waiting: ["bErrWaitH", "bErrWaitP"], failed: ["bErrFailH", "bErrFailP"],
@@ -152,20 +153,19 @@ export function BoostDialog({ d, open, page, onLive }: { onLive: () => void; /**
       setStep({ at: "confirm", quote });
       const hash = await sendBoost(provider, { account, contract: quote.contract, token: d.address, wei: quote.wei, chain: quote.chain });
       setSlow(false);
-      setStep({ at: "sent", quote, hash, before: token.boosts ?? 0 });
+      setStep({ at: "sent", quote, hash });
     } catch (e) { fail(e, quote); }
   };
   useEffect(() => {
     if (step.at !== "sent") return;
     const { quote, hash } = step, began = Date.now();
-    let on = true, low = step.before, timer = 0;
+    let on = true, timer = 0;
     const look = async () => {
-      const [ok, token] = await Promise.all([succeeded(quote.wallet.provider, hash), get<Token>("/tokens/" + d.address).catch(() => null)]);
+      const [ok, paid, token] = await Promise.all([succeeded(quote.wallet.provider, hash), get<{ token: string; boosts: number }[]>("/boosts/" + hash).catch(() => null), get<Token>("/tokens/" + d.address).catch(() => null)]);
       if (!on) return;
       if (ok === false) return setStep({ at: "error", why: "failed", hash, quote });
-      if (token && (token.boosts ?? 0) > low) { onLive(); return setStep({ at: "live", quote, hash }); }
-      // Older boosts can expire in the meantime.
-      if (token) low = Math.min(low, token.boosts ?? 0);
+      const end = outcome(paid, d.address, token && (token.boosts ?? 0));
+      if (end) { onLive(); return setStep({ ...end, quote, hash }); }
       if (Date.now() - began > 60000) setSlow(true);
       timer = window.setTimeout(look, 2500);
     };
@@ -237,8 +237,8 @@ export function BoostDialog({ d, open, page, onLive }: { onLive: () => void; /**
   } else if (step.at === "checking") body = spin(t("bCheckH"), t("bCheckP"));
   else if (step.at === "confirm") body = spin(t("bConfH"), t("bConfP", { o: okbText(step.quote.wei), s: symbol }), <p className="b-addr">{step.quote.contract}</p>);
   else if (step.at === "sent") body = spin(t("bSentH"), t(slow ? "bSlow" : "bSentP"), <Out href={EXPLORER + "tx/" + step.hash}>{t("bTx")}</Out>);
-  else if (step.at === "live") body = (
-    <div className="b-state" role="status"><span className="b-ok"><Icon name="bolt" /></span><h2 tabIndex={-1}>{t("bLiveH")}</h2><p>{t("bLiveP", { n: fNum(step.quote.pack.boosts), s: symbol, h: step.quote.pack.hours })}</p>
+  else if (step.at === "live" || step.at === "hidden") body = (
+    <div className="b-state" role="status"><span className={step.at === "live" ? "b-ok" : "b-no"}><Icon name={step.at === "live" ? "bolt" : "alert"} /></span><h2 tabIndex={-1}>{t(step.at === "live" ? "bLiveH" : "bHidH")}</h2><p>{step.at === "live" ? t("bLiveP", { n: fNum(step.boosts), s: symbol, h: step.quote.pack.hours }) : t("bHidP", { s: symbol })}</p>
       <Out href={EXPLORER + "tx/" + step.hash}>{t("bTx")}</Out><button type="button" className="btn b-go" onClick={close}>{t("bDone")}</button></div>
   );
   else if (step.at === "error") {
