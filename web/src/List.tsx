@@ -58,7 +58,7 @@ export function Row({ d, className = "", n, starred, onOpen, onStar, children }:
     </div>
   );
 }
-export function TokenCell({ d, quote, dex, flagged, fresh, archived }: { d: { address: string; symbol: string; name: string; logo?: string | null }; quote?: string | null; dex?: string | null; flagged?: boolean; fresh?: boolean; archived?: string }) {
+export function TokenCell({ d, quote, dex, flagged, fresh, archived, asked }: { d: { address: string; symbol: string; name: string; logo?: string | null }; quote?: string | null; dex?: string | null; flagged?: boolean; fresh?: boolean; archived?: string; asked?: boolean }) {
   const t = useT();
   return (
     <div role="cell" className="c-token">
@@ -67,6 +67,7 @@ export function TokenCell({ d, quote, dex, flagged, fresh, archived }: { d: { ad
       <a href={"/t/" + d.address + QUERY} data-tip={d.name !== d.symbol ? d.name : undefined}>{d.symbol || short(d.address)}</a>
       {quote && <span className="quote">/{quote}</span>}
       {d.name !== d.symbol && <span className="name">{d.name}</span>}
+      {asked && <span className="old" data-tip={t("askedP")}>{t("askedS")}</span>}
       {archived && <span className="old" data-tip={archived}>{t("archivedW")}</span>}
       {fresh && <span className="fresh">{t("fresh")}</span>}
       <Dex name={dex ?? null} />
@@ -86,7 +87,7 @@ export const FeedRow = memo(function FeedRow({ d, view, limits, fresh, ...row }:
   const move = (span: number) => ({ dead: still, hide: !!d.archived, tip: !still && life < span ? t("sinceLaunch", { t: fLong(life, t) }) : undefined });
   return (
     <Row d={d} className={(f ? "flagged" : "") + (still ? " thin" : "")} {...row}>
-      <TokenCell d={d} quote={d.quote_symbol} dex={d.dex} flagged={!!f} fresh={fresh} archived={d.archived ? (d.stats_at ? t("archivedAt", { t: dayClock(d.stats_at) }) : t("archived")) : undefined} />
+      <TokenCell d={d} quote={d.quote_symbol} dex={d.dex} flagged={!!f} fresh={fresh} asked={!!d.imported} archived={d.archived ? (d.stats_at ? t("archivedAt", { t: dayClock(d.stats_at) }) : t("archived")) : undefined} />
       <div role="cell" className="price"><Tick n={d.price_usd} v={usdPrice(d.price_usd)} />{still && has(d.price_usd) && d.swaps != null && <small>{t(priceWord(d))}</small>}</div>
       {real && <div role="cell" className="since">{since}</div>}
       <div role="cell" className={"age " + fresher}>{age}</div>

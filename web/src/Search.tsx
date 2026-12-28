@@ -25,16 +25,18 @@ function rank(d: Token, q: string) {
 export function Search({ tokens, watched, onOpen }: { tokens?: Token[]; watched: Token[]; onOpen: (a: string) => void }) {
   const t = useT(), dialog = useRef<HTMLDialogElement>(null), input = useRef<HTMLInputElement>(null);
   const [recent, save] = useSaved<Recent[]>("recent", [], valid);
-  const [value, setValue] = useState(""), [selected, select] = useState(""), [retry, setRetry] = useState(0);
+  const [value, setValue] = useState(""), [selected, select] = useState("");
   const [visible, setVisible] = useState(false);
   const q = value.trim().toLowerCase();
   const known = new Map((visible ? [...watched, ...(tokens ?? [])] : []).map(d => [d.address, d]));
   const lookup = visible && address.test(q) && !known.has(q);
-  const remote = usePolled<Token>(lookup ? "/tokens/" + q : null, retry);
+  const remote = usePolled<Token>(lookup ? "/tokens/" + q : null, 0);
   const rows = !visible ? [] : lookup ? (remote.value ? [remote.value] : []) : (q ? [...known.values()] : tokens ?? [])
     .filter(d => q ? rank(d, q) < 5 : (d.liquidity_usd ?? 0) >= 1000 && (d.volume_usd ?? 0) > 0)
     .sort((a,b) => (q ? rank(a,q) - rank(b,q) : 0) || (b.volume_usd ?? 0) - (a.volume_usd ?? 0) || a.address.localeCompare(b.address))
     .slice(0, q ? 50 : 8);
+  // An address Xscan does not follow can still be opened: its page loads the history.
+  const paste = lookup && !remote.value ? { address: q, symbol: "" } : null;
   const index = Math.max(0, rows.findIndex(d => d.address === selected));
   const show = () => { setVisible(true); dialog.current?.showModal(); input.current?.focus(); };
   const open = ({address, symbol}: Recent) => {
@@ -67,11 +69,13 @@ export function Search({ tokens, watched, onOpen }: { tokens?: Token[]; watched:
         <div className="xs-query">
           <Icon name="search" />
           <input ref={input} type="text" role="combobox" aria-label={t("searchL")} aria-expanded="true"
-            aria-controls="xs-list" aria-autocomplete="list" aria-activedescendant={rows[index] ? "xs-hit-"+index : undefined}
+            aria-controls="xs-list" aria-autocomplete="list" aria-activedescendant={rows[index] || paste ? "xs-hit-"+index : undefined}
             autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={96}
             placeholder={t("searchL")} value={value} onChange={e => { setValue(e.target.value); select(""); }}
             onKeyDown={e => {
-              if (e.nativeEvent.isComposing || !rows.length) return;
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter" && paste) { e.preventDefault(); open(paste); }
+              if (!rows.length) return;
               if (e.key === "Enter") { e.preventDefault(); open(rows[index]!); }
               if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
               e.preventDefault();
@@ -101,10 +105,12 @@ export function Search({ tokens, watched, onOpen }: { tokens?: Token[]; watched:
             <div><b>{fUsd(d.liquidity_usd)}</b><span>{t("liqS")}</span></div>
             <div><b>{!d.swaps ? "–" : usdPrice(d.price_usd)}</b><span>{d.archived ? t("archived") : <>5m <em className={trend(d.change_5m)}>{fPct(d.change_5m)}</em></>}</span></div>
           </div>)}
+          {paste && <div id="xs-hit-0" role="option" aria-selected="true" className="xs-hit xs-paste" onClick={() => open(paste)}>
+            <Avatar d={paste} /><div className="xs-name"><div><b>{t("xsOpenA", { a: short(q) })}</b></div><span>{t("xsOpenP")}</span></div>
+          </div>}
         </div>
-        {!rows.length && <div className="xs-empty" role="status">
-          {lookup && remote.error === "error" ? <button onClick={() => setRetry(n=>n+1)}>{t("retry")}</button> :
-            lookup && !remote.error || !lookup && !tokens ? t("loadingT") :
+        {!rows.length && !paste && <div className="xs-empty" role="status">
+          {!tokens ? t("loadingT") :
             q ? <><b>{t("noMatchH",{q:value.trim()})}</b><p>{t("noMatchP")}</p></> : t("noData")}
         </div>}
         <div className="xs-foot"><kbd>↑</kbd><kbd>↓</kbd>{t("xsNavigate")}<kbd>↵</kbd>{t("xsOpen")}<span>{t("xsScope")}</span></div>

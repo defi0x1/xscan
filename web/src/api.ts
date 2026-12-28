@@ -15,7 +15,8 @@ export interface Token {
   /** spark: closes of up to 30 minutes that had trades, oldest first. */
   address: string; symbol: string; name: string; dex: string | null; first_liq_at: N; status: string;
   price_usd: N; mcap_usd: N; liquidity_usd: N; volume_usd: N; swaps: N; /** Buy trades; sells = swaps - buys. */ buys?: N; buyers: N; sellers: N; wallets_complete: B;
-  /** Time of the numbers. */ stats_at?: N; /** Xscan no longer follows this token. */ archived?: boolean | null;
+  /** Time of the numbers. */ stats_at?: N; /** Loaded because someone opened its address: not one of the new-token finds. Has no wallet counts. */ imported?: boolean | null;
+  /** Xscan no longer follows this token. */ archived?: boolean | null;
   /** Same-origin PNG path. */ logo?: string | null;
   /** Set by the token's creator, unchecked. */ website?: string | null; twitter?: string | null; telegram?: string | null;
   change_5m: N; change_1h: N; change_6h?: N; /** Every change falls back to the change since the first trade when the token is younger. */ change_24h?: N; quote_symbol?: string | null; spark: number[]; risk: Risk | null; flag: Flag | null;
@@ -28,7 +29,10 @@ export interface Feed { now: N; block: N; lag_secs: N; okb_usd: N; limits: Limit
 export interface RecordItem { logo?: string | null; address: string; symbol: string; name: string; at: number; mcap_usd: N; peak_x: N; now_x: N; x_24h: N }
 export interface TrackRecord { total: number; final_count: number; reached_2x: N; median_peak_x: N; median_24h_x: N; lost_90: N; items: RecordItem[] }
 
+export interface ImportStatus { state: "queued" | "importing" | "ready" | "not_found" | "unsupported" | "busy"; progress: N }
 export interface Api {
+  /** Starts loading the history of a token Xscan does not follow, or reads how far that is. */
+  import(address: string, start: boolean, signal: AbortSignal): Promise<ImportStatus>;
   get(path: string, signal: AbortSignal): Promise<unknown>;
   /** Calls onTick after each server tick and onDown when the stream breaks or recovers. Returns a stop function. */
   listen(onTick: (d: { lag_secs: N }) => void, onDown: (down: boolean) => void): () => void;
@@ -41,6 +45,12 @@ const server: Api = {
     if (r.status === 404) throw new NotFound();
     if (!r.ok) throw new Error("HTTP " + r.status);
     return r.json();
+  },
+  async import(address, start, signal) {
+    const r = await fetch("/api/import/" + address, { method: start ? "POST" : "GET", signal }), body = await r.json().catch(() => null);
+    // The state counts, whatever HTTP status it came with.
+    if (typeof body?.state === "string") return body;
+    throw r.status === 404 ? new NotFound() : new Error("HTTP " + r.status);
   },
   listen(onTick, onDown) {
     let source: EventSource, retry = 0;
@@ -63,11 +73,12 @@ export const MOCK = new URLSearchParams(location.search).get("mock") === "1";
 let loaded: Promise<Api> | undefined;
 const api = () => (loaded ??= MOCK ? import("./mock").then((m) => m.mock) : Promise.resolve(server));
 /** Every request ends within 12 s, or earlier when `stop` aborts. */
-export async function get<R>(path: string, stop?: AbortSignal): Promise<R> {
+export const get = <R,>(path: string, stop?: AbortSignal) => limited((a, signal) => a.get(path, signal) as Promise<R>, stop);
+async function limited<R>(run: (a: Api, signal: AbortSignal) => Promise<R>, stop?: AbortSignal): Promise<R> {
   const c = new AbortController(), end = () => c.abort(), timer = setTimeout(end, 12000);
   stop?.addEventListener("abort", end);
   if (stop?.aborted) end();
-  try { return (await (await api()).get(path, c.signal)) as R; } finally { clearTimeout(timer); stop?.removeEventListener("abort", end); }
+  try { return await run(await api(), c.signal); } finally { clearTimeout(timer); stop?.removeEventListener("abort", end); }
 }
 
 export interface Polled<R> { value?: R; /** performance.now() when the request for `value` started. */ at: number; error?: "missing" | "error" }
@@ -190,4 +201,35 @@ export function useWatched(addresses: string[], feed: Feed | undefined): Watched
     if (!d) pending = true; else if (typeof d === "string") failed.push([a, d]); else rows.push(d);
   }
   return { rows, failed, pending, retry: () => setAgain((n) => n + 1) };
+}
+
+export interface Import { /** "none": this server cannot import. "error": it does not answer. */ state?: ImportStatus["state"] | "none" | "error"; progress: number | null; /** Goes up while history arrives, to load the token again. */ step: number; retry: () => void }
+/** Asks for the history of `address` once `needed`, then follows it every second until it is done. */
+export function useImport(address: string, needed: boolean): Import {
+  const [got, setGot] = useState<Pick<Import, "state" | "progress" | "step">>({ progress: null, step: 0 });
+  const [again, setAgain] = useState(0), started = useRef(false);
+  // The token stops being unknown while its history is still arriving, so this stays on once it began.
+  if (needed) started.current = true;
+  const on = started.current;
+  useEffect(() => {
+    if (!on) return;
+    const stop = new AbortController();
+    let timer = 0, start = true, misses = 0, polls = 0;
+    const poll = async () => {
+      if (document.hidden) { timer = window.setTimeout(poll, 1000); return; }
+      let next: Import["state"], progress: number | null = null;
+      try {
+        ({ state: next, progress } = await limited((a, signal) => a.import(address, start, signal), stop.signal));
+        start = false; misses = 0; polls++;
+      } catch (e) {
+        next = e instanceof NotFound ? "none" : ++misses < 5 ? undefined : "error";
+      }
+      if (stop.signal.aborted) return;
+      setGot((g) => ({ state: next ?? g.state, progress: progress == null ? g.progress : Math.max(g.progress ?? 0, Math.min(1, progress)), step: next === "ready" || (next === "importing" && polls % 2 === 0) ? g.step + 1 : g.step }));
+      if (next === undefined || next === "queued" || next === "importing") timer = window.setTimeout(poll, 1000);
+    };
+    poll();
+    return () => { stop.abort(); clearTimeout(timer); };
+  }, [address, on, again]);
+  return { ...got, retry: () => { setGot((g) => ({ ...g, state: undefined, progress: null })); setAgain((n) => n + 1); } };
 }

@@ -39,6 +39,7 @@ button.search:hover { color: var(--fg); background: var(--press); }
 .xs-hit b { font-weight: 600; }
 .xs-hit span { display: block; margin-top: 3px; color: var(--low); font-size: 12px; }
 .xs-hit em { font-style: normal; }
+.xs-hit.xs-paste { grid-template-columns: 36px minmax(0,1fr); }
 .xs-name { text-align: left; }
 .xs-name > div { gap: 4px; }
 .xs-name b { font-size: 15px; }

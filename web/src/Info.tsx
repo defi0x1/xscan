@@ -113,7 +113,7 @@ export function Wallets({ d, limits, rule }: { d: Token; limits: Limits | undefi
     <section className="wal">
       <h2>{t("wallets")}</h2>
       {some && <div className="who"><Tip text={t("tBuyers", rule)} focusable>{t("buyers")}</Tip><Tip text={t("tSellers", rule)} focusable>{t("sellers")}</Tip></div>}
-      <Balance d={d} limits={limits} big />
+      {d.imported && !some ? <p className="na-w">{t("walNot")}</p> : <Balance d={d} limits={limits} big />}
       {some && <p className="cap">{t(d.wallets_complete === false ? "partial" : "notch")}</p>}
     </section>
   );

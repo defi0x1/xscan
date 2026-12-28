@@ -1,5 +1,5 @@
-import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react";
-import { type Candle, type Limits, now, type Token, type TokenDetail, useClock, usePolled } from "./api";
+import { lazy, type ReactNode, Suspense, useContext, useEffect, useRef, useState } from "react";
+import { type Candle, type Limits, now, type Token, type TokenDetail, useClock, useImport, usePolled } from "./api";
 import { clock, dayClock, fAge, fNum, fUsd, type Num, short, usdPrice } from "./format";
 import { type Key, LangContext, useT } from "./text";
 import { Archived, Contract, Hero, Market, RiskBlock, Since, Wallets } from "./Info";
@@ -14,8 +14,9 @@ const frameFor = (span: number) => (span <= 7200 ? 60 : span <= 28800 ? 300 : sp
 const LINKS = [["GMGN", "https://gmgn.ai/xlayer/token/"], ["OKX", "https://web3.okx.com/token/x-layer/"], [null, "https://web3.okx.com/explorer/xlayer/token/"]] as const;
 
 /** For a token Xscan has nothing to show for: say so, and point to where it may be found. */
-function Elsewhere({ title, text, address }: { title: string; text: string; address: string }) {
-  return <div className="empty"><h2>{title}</h2><p>{text}</p><CopyAddress address={address} full /><div className="else">{LINKS.slice(0, 2).map(([name, url]) => <a key={url} href={url + address} target="_blank" rel="noopener noreferrer">{name}</a>)}</div></div>;
+function Elsewhere({ title, text, address, onRetry }: { title: string; text: string; address: string; onRetry?: () => void }) {
+  const t = useT();
+  return <div className="empty"><h2>{title}</h2><p>{text}</p>{onRetry && <button type="button" className="btn" onClick={onRetry}>{t("retry")}</button>}<CopyAddress address={address} full /><div className="else">{LINKS.map(([name, url]) => <a key={url} href={url + address} target="_blank" rel="noopener noreferrer">{name ?? t("explorer")}</a>)}</div></div>;
 }
 
 /** What a token that is not flagged still needs. */
@@ -37,17 +38,47 @@ function Progress({ d, limits }: { d: Token; limits: Limits }) {
   );
 }
 
+const percent = (p: number | null) => (p == null ? "" : Math.floor(p * 100) + "%");
+/** The detail page while the history of an unknown token arrives: same places, nothing invented. */
+function Importing({ queued, progress, top }: { queued: boolean; progress: number | null; top: ReactNode }) {
+  const t = useT();
+  return (
+    <div className="d-body loading">
+      <div className="d-left">
+        {top}
+        <div className="d-chartbox"><div className="d-chart"><div className="why">
+          <h2 role="status">{t(queued ? "impQueued" : "impH")}</h2>
+          <p>{t("impP")}</p>
+          <div className={"pbar" + (progress == null ? " wait" : "")} role="progressbar" aria-label={t("impH")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress == null ? undefined : Math.floor(progress * 100)}><i style={progress == null ? undefined : { width: progress * 100 + "%" }} /></div>
+          <b>{percent(progress)}</b>
+        </div></div></div>
+        <section className="d-trades" aria-hidden="true"><h2>{t("trades")}</h2><div className="bones">{Array.from({ length: 6 }, (_, i) => <i key={i} />)}</div></section>
+      </div>
+      <div className="d-right" aria-hidden="true">
+        <section className="hero"><div className="bones two"><i /><i /></div><div className="bones"><i className="tall" /></div></section>
+        <section className="mkt"><div className="bones two"><i /><i /><i /><i /></div></section>
+        <section className="rsk"><div className="bones"><i /><i /><i /></div></section>
+      </div>
+    </div>
+  );
+}
+
 interface Props { address: string; /** The same token in the feed, and when that feed was requested. */ row: Token | undefined; rowAt: number; limits: Limits | undefined; rule: Record<string, string | number> | undefined; version: number; starred: boolean; onStar: (a: string) => void; onClose: () => void }
 
 /** Rendered with the address as key, so its state never leaks from one token to the next. */
 export function Detail({ address, row, rowAt, limits, rule, version, starred, onStar, onClose }: Props) {
   const t = useT(), zh = useContext(LangContext) === "zh";
   const [picked, setPicked] = useState<number>(), [range, setRange] = useState<number>(0);
-  const [again, setAgain] = useState(0), turn = version + "." + again;
-  const token = usePolled<TokenDetail>("/tokens/" + address, turn);
+  const [again, setAgain] = useState(0), [step, setStep] = useState(0), turn = version + "." + again + "." + step;
+  const token = usePolled<TokenDetail>("/tokens/" + address, turn), given = token.value;
+  // Unknown to Xscan, or known without a single number: ask for its history.
+  const imp = useImport(address, row?.price_usd == null && (token.error === "missing" && !given || !!given && !given.flag && given.price_usd == null && given.liquidity_usd == null));
+  useEffect(() => setStep(imp.step), [imp.step]);
+  const asking = imp.state === "queued" || imp.state === "importing";
   // A period longer than the token's life is its whole life, so it gets the same candles. Fixed once known: the candles must not switch by themselves.
   const known = token.value ?? row, life = useRef<number>(null);
-  if (life.current == null && known) life.current = known.first_liq_at ? now() - known.first_liq_at : 86400;
+  if (asking || known?.imported) life.current = 86400; // the last 24 hours are what gets loaded
+  else if (life.current == null && known) life.current = known.first_liq_at ? now() - known.first_liq_at : 86400;
   const span = life.current, tf = picked ?? frameFor(range ? Math.min(range, span ?? 86400) : span ?? 86400);
   const candles = usePolled<Candle[]>(span == null ? null : `/tokens/${address}/candles?tf=${tf}`, turn);
   const back = useRef<HTMLButtonElement>(null);
@@ -55,7 +86,7 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
 
   const full = token.value, stale = (full && token.error) || (candles.value && candles.error);
   // Whichever was asked for last has the current numbers.
-  const d: Token | undefined = !full || (row && rowAt > token.at) ? row ?? full : full, f = d?.flag;
+  const d: Token | undefined = !full || (row && rowAt > token.at) ? row ?? full : full, f = d?.imported ? null : d?.flag;
   const retry = <button type="button" className="again" onClick={() => setAgain((n) => n + 1)}>{t("retry")}</button>;
   const age = useClock(() => (d?.first_liq_at ? t("old", { t: fAge(now() - d.first_liq_at, t) }) : ""));
   const top = (
@@ -64,17 +95,29 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
       {d && <Avatar d={d} />}
       <div className="d-id">
         <h1>{d?.symbol || short(address)}{d?.quote_symbol && <span className="quote">/{d.quote_symbol}</span>}</h1>
-        {d && <p>{d.name !== d.symbol && <span className="name">{d.name}</span>}<Dex name={d.dex} /><span>{age}</span><span className="d-ca">{t("contract")} <CopyAddress address={address} /></span></p>}
+        {d && <p>{d.name !== d.symbol && <span className="name">{d.name}</span>}<Dex name={d.dex} />{d.imported && <span className="old asked" tabIndex={0} data-tip={t("askedP")}>{t("asked")}</span>}{age && <span>{age}</span>}<span className="d-ca">{t("contract")} <CopyAddress address={address} /></span></p>}
       </div>
       {d && <Star on={starred} symbol={d.symbol || short(address)} onClick={() => onStar(address)} label={t(starred ? "watching" : "watch")} />}
     </div>
   );
-  if (!d && token.error === "missing") return <>{top}<Elsewhere title={t("notFoundH")} text={t("notFoundP")} address={address} /></>;
+  const lost = !d || (d.price_usd == null && d.liquidity_usd == null && !f);
+  // The newest trades come first, so the chart can open long before all of the history is there.
+  if (lost || asking) {
+    const seen = !!full && (candles.value?.length ?? 0) > 1;
+    if (asking && !seen || token.error === "missing" && !given && (!imp.state || imp.state === "ready") || given && lost && !imp.state) return <Importing queued={imp.state === "queued"} progress={imp.progress} top={top} />;
+    if (!d) {
+      if (imp.state === "not_found") return <>{top}<Elsewhere title={t("impNoH")} text={t("impNoP")} address={address} /></>;
+      if (imp.state === "unsupported") return <>{top}<Elsewhere title={t("impUnH")} text={t("impUnP")} address={address} /></>;
+      if (imp.state === "busy") return <>{top}<Elsewhere title={t("impBusyH")} text={t("impBusyP")} address={address} onRetry={imp.retry} /></>;
+      if (imp.state === "error") return <>{top}<Elsewhere title={t("errH")} text={t("impErrP")} address={address} onRetry={imp.retry} /></>;
+      if (token.error === "missing") return <>{top}<Elsewhere title={t("notFoundH")} text={t("notFoundP")} address={address} /></>;
+    }
+  }
   if (!d) return <>{top}<div className="empty">{token.error ? <><h2>{t("errH")}</h2><p>{t("errP")}</p>{retry}</> : t("loadingT")}</div></>;
 
   const list = candles.value, note = !list ? (candles.error ? t("chartFail") : t("loadingT")) : null, dead = isDead(d);
   const bare = !!full && !f && d.price_usd == null && d.liquidity_usd == null && !full.trades.length;
-  if (bare) return <>{top}<Elsewhere title={t("bareH")} text={t("bareP")} address={address} /></>;
+  if (bare) return <>{top}{imp.state === "unsupported" ? <Elsewhere title={t("impUnH")} text={t("impUnP")} address={address} /> : imp.state === "busy" ? <Elsewhere title={t("impBusyH")} text={t("impBusyP")} address={address} onRetry={imp.retry} /> : <Elsewhere title={t("bareH")} text={t("bareP")} address={address} />}</>;
   // Why there is nothing to draw, in words.
   const blank = d.price_usd == null && d.liquidity_usd == null ;
   const n = d.swaps ?? (full && full.trades.length < 50 && !f ? full.trades.length : null), few = n == null || n > 20 ? t("fewOld") : n === 0 ? t("few0") : n === 1 ? t("few1") : t("fewN", { n });
@@ -92,7 +135,9 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
               <span className="tfs">{FRAMES.map(([v, en, cn]) => <button type="button" key={v} aria-pressed={v === tf} onClick={() => setPicked(v)}>{zh ? cn : en}</button>)}</span>
               <span className="rng" role="group" aria-label={t("ranges")}>{RANGES.map(([v, name]) => <button type="button" key={v} aria-pressed={v === range} onClick={() => setRange(v)}>{name ?? t("rAll")}</button>)}</span>
             </div>
+            {asking && <div className="pline" role="progressbar" aria-label={t("impH")} aria-valuenow={Math.floor((imp.progress ?? 0) * 100)}><i style={{ width: (imp.progress ?? 0) * 100 + "%" }} /></div>}
             <div className="d-chart">
+              {asking && <span className="d-off more-h">{t("impMore", { p: percent(imp.progress) })}</span>}
               {note && <p>{note}{!list && candles.error && <> {retry}</>}</p>}
               {why && <div className="why"><h2>{t("noChart")}</h2><p>{why}</p></div>}
               {f && !why && !!list && marked == null && <span className="d-off"><Icon name="flag" className="flag" />{t("flagOff", { t: dayClock(f.at) })}</span>}
@@ -106,7 +151,7 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
               <div className="tr th"><span>{t("time")}</span><span>{t("type")}</span><span>{t("amount")}</span><span>{t("price")}</span><span>{t("wallet")}</span></div>
               {full.trades.map((x, i) => (
                 <div className="tr" key={x.tx + (full.trades.length - i)}>
-                  <span>{clock(x.at, true)}</span><span className={x.is_buy ? "up" : "down"}>{t(x.is_buy ? "buy" : "sell")}</span><span className={x.is_buy ? "up" : "down"}>{fUsd(x.usd)}</span><span>{usdPrice(x.price_usd)}</span><span>{x.wallet ? short(x.wallet) : t(d.wallets_complete === false || now() - x.at < 120 ? "count" : "noData")}</span>
+                  <span>{clock(x.at, true)}</span><span className={x.is_buy ? "up" : "down"}>{t(x.is_buy ? "buy" : "sell")}</span><span className={x.is_buy ? "up" : "down"}>{fUsd(x.usd)}</span><span>{usdPrice(x.price_usd)}</span><span>{x.wallet ? short(x.wallet) : t(!d.imported && (d.wallets_complete === false || now() - x.at < 120) ? "count" : "noData")}</span>
                 </div>
               ))}
             </>}
@@ -116,8 +161,8 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
           <Hero key={address} d={d} trades={full?.trades} candles={list} tf={tf} />
           <Archived d={d} />
           {dead && !d.archived && <p className="dead"><b>{t(liqWord(d))}</b> {t("deadP", { v: fUsd(d.liquidity_usd) })} {d.swaps === 0 ? t("noTradesL") : d.swaps ? t("fromLast") : ""}</p>}
-          {blank && !f && <p className="dead"><b>{t("noNumH")}</b> {t("noNumP")}</p>}
-          {f ? <Since d={d} rule={rule} /> : limits && !d.archived && !blank && (
+          {blank && !f && <p className="dead"><b>{t("noNumH")}</b> {imp.state === "busy" ? <>{t("impBusyP")} <button type="button" className="again" onClick={imp.retry}>{t("retry")}</button></> : imp.state === "unsupported" ? t("impUnP") : t("noNumP")}</p>}
+          {f ? <Since d={d} rule={rule} /> : limits && !d.archived && !d.imported && !blank && (
             <section className="d-prog"><h2>{label("limits", "tFlagged")}</h2>{d.status !== "watching" && <p>{t(d.status === "blocked" ? "stBlocked" : "stExpired")}</p>}<Progress d={d} limits={limits} /></section>
           )}
           {!blank && <Market d={d} />}

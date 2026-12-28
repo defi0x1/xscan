@@ -52,6 +52,22 @@ export const mock: Api = (() => {
     for (const [a, k, r] of plan) make(a, k, r);
     for (let i = 0; i < 34; i++) { const [symbol, name] = NAMES[(i * 7 + 3) % NAMES.length], peak = Math.max(1, Math.exp((rnd() + rnd() - 0.62) * 1.9)), end = rnd() < 0.17 ? 0 : Math.min(peak, peak * rnd() ** 1.7); old.push({ address: wallet(), symbol, name, at: sec() - 86400 - Math.round((i + rnd()) * 9000), mcap_usd: 18000 + rnd() * 90000, peak_x: peak, now_x: null, x_24h: end }); }
   }
+  /* Any unknown address can be imported. The last digits choose the outcome:
+     …0404 not a token, …0415 unsupported pools, …0503 busy on the first try, …0001 stays in the queue for 4 s. */
+  const imports = new Map();
+  function importing(address, start) {
+    if (address.endsWith('0404')) return { state: 'not_found', progress: null };
+    if (address.endsWith('0415')) return { state: 'unsupported', progress: null };
+    let i = imports.get(address);
+    if (address.endsWith('0503') && !i) { imports.set(address, 'refused'); return { state: 'busy', progress: null }; }
+    if (!i || i === 'refused') {
+      if (!start) throw new NotFound();
+      const k = make(1440, 'real'); tokens.shift(); Object.assign(k, { address, flag: null, status: 'expired', imported: true });
+      imports.set(address, (i = { k, at: Date.now() + (address.endsWith('0001') ? 4000 : 800) }));
+    }
+    const p = (Date.now() - i.at) / 20000; i.part = Math.max(0, Math.min(1, p));
+    return p < 0 ? { state: 'queued', progress: null } : p < 1 ? { state: 'importing', progress: p } : { state: 'ready', progress: 1 };
+  }
   let ticks = 0;
   function tick() {
     ticks++;
@@ -77,13 +93,14 @@ export const mock: Api = (() => {
         const items = [...tokens.filter((k) => k.flag).map((k) => { const r = row(k); return { address: k.address, symbol: k.symbol, name: k.name, at: r.flag.at, mcap_usd: r.flag.mcap_usd, peak_x: r.flag.peak_x, now_x: r.flag.now_x, x_24h: null }; }), ...old].sort((a, b) => b.at - a.at), f = items.filter((x) => x.x_24h != null);
         return wait({ total: items.length, final_count: f.length, reached_2x: f.length ? f.filter((x) => x.peak_x >= 2).length / f.length : null, median_peak_x: med(f.map((x) => x.peak_x)), median_24h_x: med(f.map((x) => x.x_24h)), lost_90: f.length ? f.filter((x) => x.x_24h <= 0.1).length / f.length : null, items });
       }
-      const k = m && tokens.find((x) => x.address === m[1]), o = m && old.find((x) => x.address === m[1]);
+      const i = m && imports.get(m[1]), k = m && (tokens.find((x) => x.address === m[1]) || (i && i.part > 0.08 && i.k)), o = m && old.find((x) => x.address === m[1]);
       if (o) return wait(m[2] ? [] : { address: o.address, symbol: o.symbol, name: o.name, dex: 'Uniswap V3', first_liq_at: o.at - 3000, status: 'flagged', price_usd: null, mcap_usd: null, liquidity_usd: null, volume_usd: null, swaps: null, archived: true, stats_at: o.at + 86400, buyers: null, sellers: null, wallets_complete: true, change_5m: null, change_1h: null, spark: [], risk: null, flag: { at: o.at, price_usd: o.mcap_usd / 1e9, mcap_usd: o.mcap_usd, peak_x: o.peak_x, now_x: null, x_24h: o.x_24h }, pools: [], trades: [] });
       if (!k) throw new NotFound();
-      if (!m[2]) return wait({ ...row(k), pools: [{ id: '0x' + k.address.slice(4).padEnd(40, 'a'), dex: k.dex, quote_symbol: k.quote }], trades: k.trades.slice(0, 50) });
-      const tf = +m[3], out = []; for (const x of k.mins) { const time = Math.floor(x.time / tf) * tf, l = out[out.length - 1]; if (l && l.time === time) { l.high = Math.max(l.high, x.high); l.low = Math.min(l.low, x.low); l.close = x.close; l.volume += x.volume; } else out.push({ ...x, time }); }
+      if (!m[2]) return wait({ ...row(k), ...(k.imported && { imported: true, buyers: null, sellers: null, wallets_complete: null }), pools: [{ id: '0x' + k.address.slice(4).padEnd(40, 'a'), dex: k.dex, quote_symbol: k.quote }], trades: k.trades.slice(0, 50) });
+      const tf = +m[3], out = []; for (const x of k.mins) { if (k.imported && x.time < sec() - i.part * 86400) continue; const time = Math.floor(x.time / tf) * tf, l = out[out.length - 1]; if (l && l.time === time) { l.high = Math.max(l.high, x.high); l.low = Math.min(l.low, x.low); l.close = x.close; l.volume += x.volume; } else out.push({ ...x, time }); }
       return wait(out);
     },
+    async import(address, start) { return wait(importing(address, start)); },
     listen(on, down) { if (state === 'down' || state === 'error') { down(true); return () => {}; } const id = setInterval(() => { tick(); if (state !== 'late') on({ block: 0, now: sec(), lag_secs: lag() }); }, 5000); return () => clearInterval(id); },
   };
 })();
