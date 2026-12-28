@@ -63,6 +63,12 @@ function Importing({ queued, progress, top }: { queued: boolean; progress: numbe
   );
 }
 
+/** A V4 pool has an id but no address of its own, so the block explorer has no page for it. */
+function PoolLink({ id }: { id: string }) {
+  const contract = id.length === 42, name = contract ? "OKX Explorer" : "GeckoTerminal", label = useT()("openIn", { n: name });
+  return <a href={(contract ? "https://web3.okx.com/explorer/xlayer/address/" : "https://www.geckoterminal.com/x-layer/pools/") + id} target="_blank" rel="noopener noreferrer" aria-label={label} data-tip={label}><Icon name="out" /></a>;
+}
+
 interface Props { address: string; /** The same token in the feed, and when that feed was requested. */ row: Token | undefined; rowAt: number; limits: Limits | undefined; rule: Record<string, string | number> | undefined; version: number; starred: boolean; onStar: (a: string) => void; onClose: () => void }
 
 /** Rendered with the address as key, so its state never leaks from one token to the next. */
@@ -176,7 +182,7 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
           <Wallets d={d} limits={limits} rule={rule} />
           <RiskBlock d={d} rule={rule} />
           <Contract d={d} />
-          {full && full.pools.length > 0 && <section className="d-pools"><h2>{t("pools")}</h2><ul className="pools">{full.pools.map((p) => <li key={p.id}><span>{p.dex}{p.quote_symbol && (zh ? "，" : ", ") + t("main", { q: p.quote_symbol })}</span><span>{short(p.id)}</span></li>)}</ul></section>}
+          {full && full.pools.length > 0 && <section className="d-pools"><h2>{t("pools")}</h2><ul className="pools">{full.pools.map((p) => <li key={p.id}><span>{p.dex}{p.quote_symbol && (zh ? "，" : ", ") + t("main", { q: p.quote_symbol })}</span><span className="p-id"><CopyAddress address={p.id} /><PoolLink id={p.id} /></span></li>)}</ul></section>}
           <div className={"d-go" + (dead || blank || d.archived ? " quiet" : "")} aria-label={t("links")} role="group">{LINKS.map(([name, url]) => <a key={url} href={url + address} target="_blank" rel="noopener noreferrer">{name ?? t("explorer")}</a>)}</div>
         </div>
       </div>
