@@ -65,7 +65,7 @@ fn next_token(ctx: &Ctx, now: i64) -> Result<Option<(String, Option<Risk>)>> {
         let row = c
             .prepare_cached(
                 "SELECT t.address, t.risk FROM tokens t JOIN stats s ON s.token = t.address
-                 WHERE s.liquidity_usd >= ?1 AND t.first_liq_at >= ?2 AND (t.risk_at IS NULL OR t.risk_at < ?3)
+                 WHERE s.liquidity_usd >= ?1 AND (t.first_liq_at >= ?2 OR t.viewed_at IS NOT NULL) AND (t.risk_at IS NULL OR t.risk_at < ?3)
                  ORDER BY t.risk_at LIMIT 1",
             )?
             .query_row(params![ctx.cfg.watch_liq, now - 24 * 3600, now - RECHECK_SECS], |r| {

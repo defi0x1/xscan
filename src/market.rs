@@ -2,7 +2,7 @@ use crate::{
     Ctx,
     constants::{OKB_PRICE_POOL, quote},
     db::Db,
-    rpc::Rpc,
+    rpc::{Rpc, call_at},
     types::{Dex, Market, TokenMeta},
 };
 use alloy_primitives::{Address, U256, hex};
@@ -22,6 +22,22 @@ pub async fn read_okb_price(rpc: &Rpc) -> Result<f64> {
     let data = rpc.eth_call(OKB_PRICE_POOL, SLOT0.to_vec()).await?.context("OKB price pool: empty slot0")?;
     let sqrt = word(&data, 0).context("OKB price pool: short slot0")?;
     okb_from_sqrt(sqrt).context("OKB price pool: unusable price")
+}
+
+/// The OKB price at each block. None where the node does not have it any more.
+pub async fn okb_prices_at(rpc: &Rpc, blocks: &[u64]) -> Vec<Option<f64>> {
+    let slot0 = hex::encode_prefixed(SLOT0);
+    let calls = blocks.iter().map(|b| call_at(OKB_PRICE_POOL, &slot0, *b)).collect();
+    match rpc.batch(calls).await {
+        Ok(found) => {
+            let price = |v: &Option<Value>| okb_from_sqrt(word(&hex::decode(v.as_ref()?.as_str()?).ok()?, 0)?);
+            found.iter().map(price).collect()
+        }
+        Err(e) => {
+            tracing::warn!("no old OKB prices: {e:#}");
+            vec![None; blocks.len()]
+        }
+    }
 }
 
 /// Refresh the OKB price every minute forever.
@@ -281,9 +297,10 @@ pub async fn token_market(ctx: &Ctx, token: &str) -> Result<Option<Market>> {
     }))
 }
 
-/// Total USD volume since the first pool.
-pub fn volume_usd(db: &Db, token: &str) -> Result<f64> {
-    db.with(|c| Ok(c.query_row("SELECT TOTAL(usd) FROM swaps WHERE token = ?1", [token], |r| r.get(0))?))
+/// Total USD volume from `since` on.
+pub fn volume_usd(db: &Db, token: &str, since: i64) -> Result<f64> {
+    let sql = "SELECT TOTAL(usd) FROM swaps WHERE token = ?1 AND at >= ?2";
+    db.with(|c| Ok(c.query_row(sql, rusqlite::params![token, since], |r| r.get(0))?))
 }
 
 #[cfg(test)]
@@ -461,6 +478,6 @@ mod tests {
         assert!(token_market(&ctx, "unknown").await.unwrap().is_none());
         db.with(|c| Ok(c.execute("DELETE FROM pools WHERE id IN ('v2', 'v4')", [])?)).unwrap();
         assert!(token_market(&ctx, "t").await.unwrap().is_none());
-        assert_eq!(volume_usd(&db, "t").unwrap(), 0.0);
+        assert_eq!(volume_usd(&db, "t", 0).unwrap(), 0.0);
     }
 }

@@ -11,6 +11,12 @@ impl Db {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(include_str!("schema.sql"))?;
+        // CREATE TABLE IF NOT EXISTS leaves the table of an older database as it is.
+        for column in ["viewed_at", "gap_from", "gap_to"] {
+            if !conn.prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name = ?1")?.exists([column])? {
+                conn.execute_batch(&format!("ALTER TABLE tokens ADD COLUMN {column} INTEGER"))?;
+            }
+        }
         Ok(Db(Arc::new(Mutex::new(conn))))
     }
     /// For tests.

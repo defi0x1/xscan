@@ -88,7 +88,7 @@ pub async fn run(ctx: Ctx, ticks: broadcast::Sender<Tick>) -> Result<()> {
     }
 }
 
-fn read_cursor(conn: &Connection) -> Result<Option<u64>> {
+pub(crate) fn read_cursor(conn: &Connection) -> Result<Option<u64>> {
     let block: Option<i64> = conn
         .query_row("SELECT block FROM cursor WHERE id = 1", [], |r| r.get(0))
         .optional()?;
@@ -185,11 +185,14 @@ struct Pool {
     reserves: Option<(U256, U256)>, // quote, token
 }
 
+/// None for an unknown pool, and for those of an imported token that nobody looks at any more. V4 pools are always followed:
+/// their liquidity is a sum of events, and an import could not read the missing ones again.
 fn load_pool(tx: &Transaction, id: &str) -> Result<Option<Pool>> {
     let row = tx
         .prepare_cached(
             "SELECT p.token, p.quote, p.quote_is_0, p.dex, t.decimals, p.reserve_quote, p.reserve_token
-             FROM pools p JOIN tokens t ON t.address = p.token WHERE p.id = ?1",
+             FROM pools p JOIN tokens t ON t.address = p.token
+             WHERE p.id = ?1 AND (t.status <> 'imported' OR t.viewed_at IS NOT NULL OR p.dex = 'uni_v4')",
         )?
         .query_row([id], |r| {
             Ok((
@@ -222,7 +225,7 @@ fn load_pool(tx: &Transaction, id: &str) -> Result<Option<Pool>> {
 }
 
 /// Returns the token when the event is a swap or a liquidity change of a known pool.
-fn apply(
+pub(crate) fn apply(
     tx: &Transaction,
     log: &RawLog,
     event: &Event,

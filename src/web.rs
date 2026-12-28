@@ -1,6 +1,7 @@
 use crate::{
     Ctx,
     constants::NATIVE,
+    import::{self, Imports, Status},
     types::{Dex, Risk, Tick},
 };
 use anyhow::{Context, Result, bail};
@@ -53,13 +54,14 @@ struct App {
     latest: watch::Receiver<Latest>,
     tokens: Cache,
     record: Cache,
+    imports: Arc<Imports>,
 }
 
 /// Response body and the state it was built from.
 type Cache = Mutex<Option<(Latest, Instant, Bytes)>>;
 
 /// Serve the API, the SSE stream and the embedded web/dist files on cfg.listen.
-pub async fn run(ctx: Ctx, ticks: broadcast::Sender<Tick>) -> Result<()> {
+pub async fn run(ctx: Ctx, ticks: broadcast::Sender<Tick>, imports: Arc<Imports>) -> Result<()> {
     let mut ticks = ticks.subscribe();
     let (tx, latest) = watch::channel(None);
     let listen = ctx.cfg.listen.clone();
@@ -77,16 +79,17 @@ pub async fn run(ctx: Ctx, ticks: broadcast::Sender<Tick>) -> Result<()> {
         }
     };
     tokio::select! {
-        r = axum::serve(listener, router(ctx, latest)) => Ok(r?),
+        r = axum::serve(listener, router(ctx, latest, imports)) => Ok(r?),
         r = forward => r,
     }
 }
 
-fn router(ctx: Ctx, latest: watch::Receiver<Latest>) -> Router {
+fn router(ctx: Ctx, latest: watch::Receiver<Latest>, imports: Arc<Imports>) -> Router {
     Router::new()
         .route("/api/tokens", get(tokens))
         .route("/api/tokens/{address}", get(token))
         .route("/api/tokens/{address}/candles", get(candles))
+        .route("/api/import/{address}", get(read_import).post(start_import))
         .route("/api/logo/{address}", get(logo))
         .route("/api/record", get(record))
         .route("/api/events", get(events))
@@ -96,7 +99,7 @@ fn router(ctx: Ctx, latest: watch::Receiver<Latest>) -> Router {
             res.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-cache"));
             res
         }))
-        .with_state(Arc::new(App { ctx, latest, tokens: Cache::default(), record: Cache::default() }))
+        .with_state(Arc::new(App { ctx, latest, tokens: Cache::default(), record: Cache::default(), imports }))
 }
 
 enum ApiError {
@@ -202,8 +205,11 @@ struct Row {
     symbol: String,
     name: String,
     dex: Option<String>,
+    /// None for an imported token: its launch is unknown.
     first_liq_at: Option<i64>,
     status: String,
+    /// Loaded because someone asked for its address, see import.rs.
+    imported: bool,
     price_usd: Option<f64>,
     mcap_usd: Option<f64>,
     liquidity_usd: Option<f64>,
@@ -241,22 +247,25 @@ struct Flag {
 }
 
 /// Everything a Row needs; ?1 is now. A change over a period longer than the token's life starts at its first trade. `spark` jumps from the last swap of a minute to the last swap before
-/// that minute, so its cost is 30 index lookups however many swaps the pool has.
+/// that minute, so its cost is 30 index lookups however many swaps the pool has. A swap up to gap_to says nothing about the
+/// price at a later time, because swaps between them are not loaded yet.
 const ROW_SQL: &str = "
 SELECT t.address, t.symbol, t.name, t.first_liq_at, t.status, t.risk,
   pr.logo IS NOT NULL AS has_logo, pr.website, pr.twitter, pr.telegram,
   st.at AS stats_at,
-  t.first_liq_at < ?1 - 86400 AND (f.token IS NULL OR f.final_at IS NOT NULL) AS archived,
+  CASE t.status WHEN 'imported' THEN t.viewed_at IS NULL
+    ELSE t.first_liq_at < ?1 - 86400 AND (f.token IS NULL OR f.final_at IS NOT NULL) END AS archived,
+  t.gap_to IS NULL AS whole_day, first.price_usd AS first_price,
   st.dex, st.price_usd, st.mcap_usd, st.liquidity_usd, st.volume_usd, st.swaps, st.buys, st.buyers, st.sellers, st.wallets_complete,
   f.at AS flag_at, f.price_usd AS flag_price, f.mcap_usd AS flag_mcap, f.peak_price, f.price_24h,
-  COALESCE((SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 300
-            ORDER BY at DESC, block DESC, log_index DESC LIMIT 1), first.price_usd) AS price_5m,
-  COALESCE((SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 3600
-            ORDER BY at DESC, block DESC, log_index DESC LIMIT 1), first.price_usd) AS price_1h,
-  COALESCE((SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 21600
-            ORDER BY at DESC, block DESC, log_index DESC LIMIT 1), first.price_usd) AS price_6h,
-  COALESCE((SELECT price_usd FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 86400
-            ORDER BY at DESC, block DESC, log_index DESC LIMIT 1), first.price_usd) AS price_24h_ago,
+  (SELECT CASE WHEN block > COALESCE(t.gap_to, 0) THEN price_usd END FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 300
+   ORDER BY at DESC, block DESC, log_index DESC LIMIT 1) AS price_5m,
+  (SELECT CASE WHEN block > COALESCE(t.gap_to, 0) THEN price_usd END FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 3600
+   ORDER BY at DESC, block DESC, log_index DESC LIMIT 1) AS price_1h,
+  (SELECT CASE WHEN block > COALESCE(t.gap_to, 0) THEN price_usd END FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 21600
+   ORDER BY at DESC, block DESC, log_index DESC LIMIT 1) AS price_6h,
+  (SELECT CASE WHEN block > COALESCE(t.gap_to, 0) THEN price_usd END FROM swaps WHERE pool = st.main_pool AND at <= ?1 - 86400
+   ORDER BY at DESC, block DESC, log_index DESC LIMIT 1) AS price_24h_ago,
   (SELECT quote FROM pools WHERE id = st.main_pool) AS quote,
   (WITH RECURSIVE closes(id) AS (
      SELECT (SELECT rowid FROM swaps WHERE pool = st.main_pool ORDER BY at DESC, block DESC, log_index DESC LIMIT 1)
@@ -288,6 +297,11 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
     let address: String = r.get("address")?;
     let (price_usd, liquidity_usd) = (r.get("price_usd")?, r.get("liquidity_usd")?);
     let spark: Vec<f64> = serde_json::from_str(&r.get::<_, String>("spark")?).unwrap_or_default();
+    let imported = r.get::<_, String>("status")? == "imported";
+    let first: Option<f64> = r.get("first_price")?;
+    // The first trade of an imported token is only the first one loaded, not its launch.
+    let launch = first.filter(|_| !imported);
+    let day_start = first.filter(|_| !imported || r.get("whole_day").unwrap_or(false));
     // The last close is the price after the newest swap, so it is the current price of the main pool.
     // Swaps may go on after the numbers have stopped, and a change next to an old price would be wrong.
     let archived = r.get::<_, Option<bool>>("archived")?.unwrap_or(false);
@@ -317,8 +331,9 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
         name: clean_or_address(&r.get::<_, String>("name")?, &address),
         address,
         dex: r.get::<_, Option<String>>("dex")?.map(dex_label),
-        first_liq_at: r.get("first_liq_at")?,
+        first_liq_at: r.get::<_, Option<i64>>("first_liq_at")?.filter(|_| !imported),
         status: r.get("status")?,
+        imported,
         price_usd,
         mcap_usd: r.get("mcap_usd")?,
         liquidity_usd,
@@ -326,13 +341,14 @@ fn read_row(r: &SqlRow) -> rusqlite::Result<Row> {
         swaps: r.get("swaps")?,
         buys: r.get("buys")?,
         quote_symbol: r.get::<_, Option<String>>("quote")?.and_then(|q| quote_symbol(&q)),
-        buyers: r.get("buyers")?,
-        sellers: r.get("sellers")?,
-        wallets_complete: r.get("wallets_complete")?,
-        change_5m: change(r.get("price_5m")?),
-        change_1h: change(r.get("price_1h")?),
-        change_6h: change(r.get("price_6h")?),
-        change_24h: change(r.get("price_24h_ago")?),
+        // The wallets of imported tokens are never looked up.
+        buyers: r.get::<_, Option<i64>>("buyers")?.filter(|_| !imported),
+        sellers: r.get::<_, Option<i64>>("sellers")?.filter(|_| !imported),
+        wallets_complete: r.get::<_, Option<bool>>("wallets_complete")?.filter(|_| !imported),
+        change_5m: change(r.get::<_, Option<f64>>("price_5m")?.or(launch)),
+        change_1h: change(r.get::<_, Option<f64>>("price_1h")?.or(launch)),
+        change_6h: change(r.get::<_, Option<f64>>("price_6h")?.or(launch)),
+        change_24h: change(r.get::<_, Option<f64>>("price_24h_ago")?.or(day_start)),
         risk: r.get::<_, Option<String>>("risk")?.and_then(|j| serde_json::from_str(&j).ok()),
         spark,
         flag,
@@ -412,6 +428,11 @@ struct Detail {
 async fn token(State(app): State<Arc<App>>, Path(address): Path<String>) -> ApiResult<Json<Detail>> {
     let address = parse_address(&address)?;
     let now = now_of(*app.latest.borrow());
+    let token = address.clone();
+    let reopen = app.db(move |c| import::viewed(c, &token, wall_clock())).await?;
+    if reopen {
+        app.imports.start(&address);
+    }
     let detail = app
         .db(move |c| {
             let mut st = c.prepare_cached(&format!("{ROW_SQL} WHERE t.address = ?2"))?;
@@ -447,6 +468,37 @@ async fn token(State(app): State<Arc<App>>, Path(address): Path<String>) -> ApiR
         })
         .await?;
     detail.map(Json).ok_or(NOT_FOUND)
+}
+
+/// The browser reads `state` whatever the HTTP status.
+type ImportReply = (StatusCode, Json<Status>);
+
+async fn read_import(state: State<Arc<App>>, address: Path<String>) -> ImportReply {
+    import_reply(state, address, false).await
+}
+
+async fn start_import(state: State<Arc<App>>, address: Path<String>) -> ImportReply {
+    import_reply(state, address, true).await
+}
+
+async fn import_reply(State(app): State<Arc<App>>, Path(address): Path<String>, start: bool) -> ImportReply {
+    let Ok(address) = parse_address(&address) else {
+        return (StatusCode::BAD_REQUEST, Json(import::State::NotFound.into()));
+    };
+    let token = address.clone();
+    match app.db(move |c| import::is_ready(c, &token, wall_clock())).await {
+        Ok(true) => (StatusCode::OK, Json(import::State::Ready.into())),
+        Ok(false) if start => (StatusCode::OK, Json(app.imports.start(&address))),
+        Ok(false) => match app.imports.get(&address) {
+            Some(status) => (StatusCode::OK, Json(status)),
+            // Nobody asked for it, or the server restarted since: "busy" makes the browser offer another try.
+            None => (StatusCode::NOT_FOUND, Json(import::State::Busy.into())),
+        },
+        Err(e) => {
+            tracing::error!("request failed: {e:#}");
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(import::State::Busy.into()))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -666,7 +718,7 @@ mod tests {
         let ctx = Ctx { cfg: Arc::new(cfg), db: db.clone(), rpc: Rpc::new(vec!["http://unused".into()]), okb_usd };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, router(ctx, latest)).await });
+        tokio::spawn(async move { axum::serve(listener, router(ctx, latest, Arc::default())).await });
         Server { url, db, tick, _okb: okb }
     }
 
@@ -741,7 +793,7 @@ mod tests {
             rows[1],
             json!({
                 "address": A, "symbol": "AAA", "name": "AAA", "dex": "Uniswap V3", "first_liq_at": NOW - 7200,
-                "status": "watching", "price_usd": 4.0, "mcap_usd": 5000.0, "liquidity_usd": 20000.0, "volume_usd": 700.0,
+                "status": "watching", "imported": false, "price_usd": 4.0, "mcap_usd": 5000.0, "liquidity_usd": 20000.0, "volume_usd": 700.0,
                 "swaps": 9, "buyers": 4, "sellers": 3, "wallets_complete": false,
                 "stats_at": 0, "archived": false, "logo": null, "website": null, "twitter": null, "telegram": null, "buys": 5, "quote_symbol": null, "change_6h": 300.0, "change_24h": 300.0, "change_5m": 100.0, "change_1h": 300.0, "spark": [1.0, 2.0, 4.0], "risk": risk,
                 "flag": { "at": NOW - 100, "price_usd": 2.0, "mcap_usd": 4000.0, "peak_x": 3.0, "now_x": 2.0, "x_24h": null },
@@ -867,6 +919,79 @@ mod tests {
         s.stats(C, 4.0, 20_000.0);
         s.flag(C, NOW - 100, 6.0, None);
         assert_eq!(s.json(&format!("/api/tokens/{C}")).await["archived"], json!(false));
+    }
+
+    /// A at price 8, imported and looked at just now, with trades at these ages.
+    async fn imported(ages: &[(i64, f64)]) -> Server {
+        let s = server().await;
+        s.token(A, "AAA", 0);
+        s.exec("UPDATE tokens SET status = 'imported', viewed_at = ?1", [wall_clock()]);
+        s.stats(A, 8.0, 20_000.0);
+        for (age, price) in ages {
+            s.swap(&format!("main{A}"), A, NOW - age, 0, *price);
+        }
+        s
+    }
+
+    #[tokio::test]
+    async fn imported_tokens_are_only_on_their_own_page() {
+        let s = imported(&[(10, 8.0)]).await;
+        assert_eq!(s.json("/api/tokens").await["tokens"], json!([]));
+        assert_eq!(s.json("/api/record").await["items"], json!([]));
+        let v = s.json(&format!("/api/tokens/{A}")).await;
+        assert_eq!((&v["imported"], &v["archived"], &v["price_usd"]), (&json!(true), &json!(false), &json!(8.0)));
+        for key in ["first_liq_at", "buyers", "sellers", "wallets_complete", "flag"] {
+            assert!(v.as_object().unwrap().contains_key(key) && v[key].is_null(), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn changes_of_imported_tokens_need_their_history() {
+        let s = imported(&[(80_000, 1.0), (22_000, 2.0), (4_000, 4.0), (10, 8.0)]).await;
+        let changes = async || {
+            let v = s.json(&format!("/api/tokens/{A}")).await;
+            ["change_5m", "change_1h", "change_6h", "change_24h"].map(|k| v[k].as_f64())
+        };
+        // `swap` uses the time as the block. Loaded back to 2 h ago, 5 h ago, 7 h ago; the older trade is from before a gap.
+        s.exec("UPDATE tokens SET gap_from = ?1, gap_to = ?2", [NOW - 70_000, NOW - 1_800]);
+        assert_eq!(changes().await, [None; 4]);
+        s.exec("UPDATE tokens SET gap_to = ?1", [NOW - 7_200]);
+        assert_eq!(changes().await, [Some(100.0), Some(100.0), None, None]);
+        s.exec("UPDATE tokens SET gap_to = ?1", [NOW - 25_000]);
+        assert_eq!(changes().await, [Some(100.0), Some(100.0), Some(300.0), None]);
+        // Complete: the oldest stored trade stands for 24 h ago.
+        s.exec("UPDATE tokens SET gap_from = NULL, gap_to = NULL", []);
+        assert_eq!(changes().await, [Some(100.0), Some(100.0), Some(300.0), Some(700.0)]);
+
+        // All trades within the last hour: no "since the first trade" for the shorter periods.
+        s.exec("DELETE FROM swaps WHERE at < ?1", [NOW - 3_000]);
+        s.swap(&format!("main{A}"), A, NOW - 200, 0, 4.0);
+        assert_eq!(changes().await, [None, None, None, Some(100.0)]);
+    }
+
+    #[tokio::test]
+    async fn import_replies_always_have_a_state() {
+        let s = imported(&[(10, 8.0)]).await;
+        let ask = async |post: bool, address: &str| {
+            let url = format!("{}/api/import/{address}", s.url);
+            let http = reqwest::Client::new();
+            let res = if post { http.post(url) } else { http.get(url) }.send().await.unwrap();
+            (res.status().as_u16(), res.json::<Value>().await.unwrap())
+        };
+        let state = |state: &str| json!({ "state": state, "progress": null });
+        assert_eq!(ask(true, "0x12").await, (400, state("not_found")));
+        assert_eq!(ask(false, "0x12").await, (400, state("not_found")));
+        assert_eq!(ask(true, A).await, (200, state("ready")));
+        // Reading never starts one.
+        assert_eq!(ask(false, B).await, (404, state("busy")));
+        assert_eq!(ask(false, B).await, (404, state("busy")));
+        assert_eq!(ask(true, &B.to_uppercase().replace("0X", "0x")).await, (200, state("queued")));
+        assert_eq!(ask(false, B).await, (200, state("queued")));
+
+        // Opening the page of a token that is no longer followed starts the import of what is missing.
+        s.exec("UPDATE tokens SET viewed_at = NULL, gap_from = 5", []);
+        assert_eq!(s.json(&format!("/api/tokens/{A}")).await["archived"], json!(true));
+        assert_eq!(ask(false, A).await, (200, state("queued")));
     }
 
     #[tokio::test]

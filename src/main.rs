@@ -1,7 +1,7 @@
 use anyhow::Result;
 use std::sync::Arc;
 use tokio::sync::{broadcast, watch};
-use xscan::{collector, config::Config, db::Db, enrich, filter, market, profile, rpc::Rpc, tracker, web, Ctx};
+use xscan::{collector, config::Config, db::Db, enrich, filter, import, market, profile, rpc::Rpc, tracker, web, Ctx};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -13,6 +13,7 @@ async fn main() -> Result<()> {
     let db = Db::open(&cfg.db_path)?;
     let (okb_tx, okb_usd) = watch::channel(market::read_okb_price(&rpc).await?);
     let ctx = Ctx { cfg: Arc::new(cfg), db, rpc: rpc.clone(), okb_usd };
+    let imports = Arc::new(import::Imports::default());
     let (ticks, _) = broadcast::channel(1024);
     tracing::info!(listen = ctx.cfg.listen, okb_usd = *ctx.okb_usd.borrow(), "starting");
 
@@ -23,7 +24,8 @@ async fn main() -> Result<()> {
         r = tracker::run(ctx.clone(), ticks.subscribe()) => r,
         r = enrich::run(ctx.clone()) => r,
         r = profile::run(ctx.clone()) => r,
-        r = web::run(ctx.clone(), ticks.clone()) => r,
+        r = import::run(ctx.clone(), imports.clone()) => r,
+        r = web::run(ctx.clone(), ticks.clone(), imports) => r,
         r = collector::run(ctx.clone(), ticks.clone()) => r,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }

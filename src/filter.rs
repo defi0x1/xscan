@@ -1,14 +1,15 @@
 use crate::{
     Ctx,
-    constants::{NATIVE, POTATO_V2_FACTORY, QUOTES, UNI_V2_FACTORY, UNI_V3_FACTORY},
+    constants::{NATIVE, POTATO_V2_FACTORY, QUOTES, Quote, UNI_V2_FACTORY, UNI_V3_FACTORY},
     db::Db,
     enrich, market,
-    types::{Market, Tick},
+    rpc::call_at,
+    types::{Dex, Market, Tick},
 };
 use alloy_primitives::{U256, hex};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
@@ -26,7 +27,7 @@ const OLD_POOL_MIN_USD: f64 = 250.0;
 /// A flag is permanent, so an unanswered risk check is worth about a minute; a longer outage must not stop the feed.
 const RISK_RETRIES: u32 = 10;
 
-struct Counts {
+pub(crate) struct Counts {
     swaps: u32,
     buys: u32,
     buyers: u32,
@@ -34,33 +35,33 @@ struct Counts {
     complete: bool,
 }
 
-/// Distinct wallets known so far. Sellers stay 0 until the dev is known, because the dev must not be counted.
-fn counts(c: &Connection, token: &str) -> Result<Counts> {
+/// Swaps from `since` on, and the distinct wallets known so far. Sellers stay 0 until the dev is known, because the dev must not be counted.
+fn counts(c: &Connection, token: &str, since: i64) -> Result<Counts> {
     let dev: Option<String> =
         c.query_row("SELECT dev FROM tokens WHERE address = ?1", [token], |r| r.get(0)).optional()?.flatten();
     Ok(c.prepare_cached(
         "SELECT COUNT(*), COUNT(DISTINCT CASE WHEN is_buy = 1 THEN wallet END),
                 COUNT(DISTINCT CASE WHEN is_buy = 0 AND wallet <> ?2 THEN wallet END),
                 COUNT(*) = COUNT(wallet) AND ?2 IS NOT NULL, TOTAL(is_buy)
-         FROM swaps WHERE token = ?1",
+         FROM swaps WHERE token = ?1 AND at >= ?3",
     )?
-    .query_row(params![token, dev], |r| {
+    .query_row(params![token, dev, since], |r| {
         Ok(Counts { swaps: r.get(0)?, buyers: r.get(1)?, sellers: r.get(2)?, complete: r.get(3)?, buys: r.get::<_, f64>(4)? as u32 })
     })?)
 }
 
-/// A day from the first liquidity, and for flagged tokens until their result is final.
-const TRACKED: &str = "(t.first_liq_at >= ?1 OR EXISTS (SELECT 1 FROM flags f WHERE f.token = t.address AND f.final_at IS NULL))";
+/// A day from the first liquidity, for flagged tokens until their result is final, and imported ones while someone looks.
+const TRACKED: &str = "(t.first_liq_at >= ?1 OR (t.status = 'imported' AND t.viewed_at IS NOT NULL) OR EXISTS (SELECT 1 FROM flags f WHERE f.token = t.address AND f.final_at IS NULL))";
 
 /// Rewrite the stats row from current state. None when the token has no price or is no longer tracked.
-async fn refresh(ctx: &Ctx, token: &str, now: i64) -> Result<Option<(Market, Counts)>> {
-    let tracked = ctx.db.with(|c| {
-        let sql = format!("SELECT 1 FROM tokens t WHERE t.address = ?2 AND {TRACKED}");
-        Ok(c.prepare_cached(&sql)?.query_row(params![now - DAY, token], |_| Ok(())).optional()?.is_some())
+pub(crate) async fn refresh(ctx: &Ctx, token: &str, now: i64) -> Result<Option<(Market, Counts)>> {
+    let imported: Option<bool> = ctx.db.with(|c| {
+        let sql = format!("SELECT t.status = 'imported' FROM tokens t WHERE t.address = ?2 AND {TRACKED}");
+        Ok(c.prepare_cached(&sql)?.query_row(params![now - DAY, token], |r| r.get(0)).optional()?)
     })?;
-    if !tracked {
-        return Ok(None);
-    }
+    let Some(imported) = imported else { return Ok(None) };
+    // The others are younger than a day, or flagged and shown since their start.
+    let since = if imported { now - DAY } else { 0 };
     let Some(m) = market::token_market(ctx, token).await? else {
         // A drained pool has no price any more; the old liquidity must not stay on show.
         ctx.db.with(|c| {
@@ -68,9 +69,9 @@ async fn refresh(ctx: &Ctx, token: &str, now: i64) -> Result<Option<(Market, Cou
         })?;
         return Ok(None);
     };
-    let volume = market::volume_usd(&ctx.db, token)?;
+    let volume = market::volume_usd(&ctx.db, token, since)?;
     ctx.db.with(|c| {
-        let n = counts(c, token)?;
+        let n = counts(c, token, since)?;
         c.execute(
             "INSERT OR REPLACE INTO stats (token, at, main_pool, dex, price_usd, mcap_usd, liquidity_usd, volume_usd,
                                            swaps, buys, buyers, sellers, wallets_complete)
@@ -134,7 +135,7 @@ async fn fill_wallets(ctx: &Ctx, token: &str, limit: usize) -> Result<(usize, bo
                 t.execute("UPDATE tokens SET dev = ?2 WHERE address = ?1", params![token, wallet])?;
             }
         }
-        let n = counts(&t, token)?;
+        let n = counts(&t, token, 0)?;
         t.execute(
             "UPDATE stats SET swaps = ?2, buyers = ?3, sellers = ?4, wallets_complete = ?5, buys = ?6 WHERE token = ?1",
             params![token, n.swaps, n.buyers, n.sellers, n.complete, n.buys],
@@ -183,44 +184,56 @@ async fn look_up(ctx: &Ctx, now: i64, last: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn word(v: &Option<Value>) -> Option<U256> {
+pub(crate) fn word(v: &Option<Value>) -> Option<U256> {
     let bytes = hex::decode(v.as_ref()?.as_str()?).ok()?;
     (bytes.len() >= 32).then(|| U256::from_be_slice(&bytes[..32]))
 }
 
-/// True when the token already traded in a V2 or V3 pool that we never saw being created: the token is not new,
-/// only its latest pool is. Read at `block`, up to which `pools` is complete. Older V4 pools cannot be found this way.
-async fn has_older_pool(ctx: &Ctx, token: &str, block: u64) -> Result<bool> {
-    let call = |to: &str, data: String| {
-        ("eth_call".to_string(), json!([{ "to": to, "data": format!("0x{data}") }, format!("{block:#x}")]))
-    };
-    let pad = |a: &str| format!("{:0>64}", a.trim_start_matches("0x"));
+fn pad(address: &str) -> String {
+    format!("{:0>64}", address.trim_start_matches("0x"))
+}
+
+/// Every V2, PotatoSwap and V3 pool of the token against a known quote, as of `block`. V4 has no such lookup.
+pub(crate) async fn factory_pools(ctx: &Ctx, token: &str, block: u64) -> Result<Vec<(&'static Quote, Dex, String)>> {
+    let call = |to: &str, data: String| call_at(to, &format!("0x{data}"), block);
     let quotes: Vec<_> = QUOTES.iter().filter(|q| q.address != NATIVE && q.address != token).collect();
     let (mut asked, mut calls) = (vec![], vec![]);
     for q in &quotes {
         let pair = format!("{}{}", pad(token), pad(q.address));
-        for factory in [UNI_V2_FACTORY, POTATO_V2_FACTORY] {
-            asked.push(*q);
+        for (factory, dex) in [(UNI_V2_FACTORY, Dex::UniV2), (POTATO_V2_FACTORY, Dex::PotatoV2)] {
+            asked.push((*q, dex));
             calls.push(call(factory, format!("e6a43905{pair}"))); // getPair
         }
         for fee in [100, 500, 3000, 10000] {
-            asked.push(*q);
+            asked.push((*q, Dex::UniV3));
             calls.push(call(UNI_V3_FACTORY, format!("1698ee82{pair}{fee:064x}"))); // getPool
         }
     }
     let found = ctx.rpc.batch(calls).await?;
-    let mut unknown = vec![];
-    for (q, pool) in asked.into_iter().zip(&found) {
+    let mut pools = vec![];
+    for ((q, dex), pool) in asked.into_iter().zip(&found) {
         let pool = word(pool).with_context(|| format!("no factory answer for {token}"))?;
         let pool = format!("0x{pool:040x}");
+        if pool != NATIVE {
+            pools.push((q, dex, pool));
+        }
+    }
+    Ok(pools)
+}
+
+/// True when the token already traded in a V2 or V3 pool that we never saw being created: the token is not new,
+/// only its latest pool is. Read at `block`, up to which `pools` is complete. Older V4 pools cannot be found this way.
+pub(crate) async fn has_older_pool(ctx: &Ctx, token: &str, block: u64) -> Result<bool> {
+    let mut unknown = vec![];
+    for (q, _, pool) in factory_pools(ctx, token, block).await? {
         let known = ctx.db.with(|c| {
             Ok(c.query_row("SELECT 1 FROM pools WHERE id = ?1", [&pool], |_| Ok(())).optional()?.is_some())
         })?;
-        if pool != NATIVE && !known {
+        if !known {
             unknown.push((q, pool));
         }
     }
-    let balances = unknown.iter().map(|(q, pool)| call(q.address, format!("70a08231{}", pad(pool)))).collect();
+    let balances = unknown.iter().map(|(q, pool)| call_at(q.address, &format!("0x70a08231{}", pad(pool)), block)).collect();
     let balances = ctx.rpc.batch(balances).await?;
     let okb = *ctx.okb_usd.borrow();
     let mut old = false;
@@ -262,12 +275,13 @@ async fn check_ages(ctx: &Ctx, tick: &Tick, checked: &mut HashSet<String>) -> Re
     Ok(())
 }
 
-/// V3 liquidity can leave without any event we read, so look again every minute.
+/// V3 liquidity can leave without any event we read, and the 24 h of an imported token move on without a trade, so look
+/// again every minute.
 fn v3_tokens(ctx: &Ctx, now: i64) -> Result<Vec<String>> {
     ctx.db.with(|c| {
         let mut st = c.prepare_cached(&format!(
             "SELECT DISTINCT t.address FROM tokens t JOIN pools p ON p.token = t.address JOIN stats s ON s.token = t.address
-             WHERE p.dex = 'uni_v3' AND s.liquidity_usd >= ?2 AND {TRACKED}"
+             WHERE ((p.dex = 'uni_v3' AND s.liquidity_usd >= ?2) OR t.status = 'imported') AND {TRACKED}"
         ))?;
         Ok(st.query_map(params![now - DAY, ctx.cfg.watch_liq], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
     })
@@ -407,6 +421,7 @@ pub async fn run(ctx: Ctx, mut ticks: broadcast::Receiver<Tick>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::{config::Config, constants::WOKB, rpc::Rpc};
+    use serde_json::json;
     use std::sync::Arc;
     use tokio::sync::watch;
 
@@ -646,6 +661,30 @@ mod tests {
         assert!(refresh(&ctx, "t", NOW).await.unwrap().is_some());
         ctx.db.with(|c| Ok(c.execute("UPDATE flags SET final_at = ?1", [NOW])?)).unwrap();
         assert!(refresh(&ctx, "t", NOW).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn imported_tokens_are_followed_but_never_flagged() {
+        let ctx = ctx();
+        add_token(&ctx, "t", 3600);
+        add_wallets(&ctx, "t", 40, 10);
+        let old = "INSERT INTO swaps VALUES ('old', 1, 1, ?1, 'pool-t', 't', 1, 10, 0.01, 'w', NULL, NULL)";
+        ctx.db.with(|c| Ok(c.execute(old, [NOW - DAY - 1])?)).unwrap();
+        let imported = "UPDATE tokens SET status = 'imported', first_liq_at = 0, viewed_at = ?1";
+        ctx.db.with(|c| Ok(c.execute(imported, [NOW])?)).unwrap();
+        let mut state = State::default();
+        state.checked.insert("t".into());
+        state.pending.extend(tracked_tokens(&ctx.db, NOW).unwrap());
+        on_tick(&ctx, &tick_at(NOW), &mut state).await.unwrap();
+        // Passes every limit; only the last 24 h count.
+        assert_eq!(stats(&ctx, "t").0, 50);
+        let volume = |c: &mut Connection| Ok(c.query_row("SELECT volume_usd FROM stats", [], |r| r.get::<_, f64>(0))?);
+        assert_eq!(ctx.db.with(volume).unwrap(), 500.0);
+        assert_eq!((status(&ctx, "t").as_str(), flags(&ctx)), ("imported", 0));
+        // The day moves on without a trade.
+        assert_eq!(v3_tokens(&ctx, NOW).unwrap(), ["t"]);
+        ctx.db.with(|c| Ok(c.execute("UPDATE tokens SET viewed_at = NULL", [])?)).unwrap();
+        assert!(tracked_tokens(&ctx.db, NOW).unwrap().is_empty() && v3_tokens(&ctx, NOW).unwrap().is_empty());
     }
 
     #[tokio::test]

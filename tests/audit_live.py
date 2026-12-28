@@ -1,4 +1,5 @@
 """Read-only checks against the local Xscan frontend proxy. Run with python3 tests/audit_live.py."""
+import argparse
 import json
 import re
 from pathlib import Path
@@ -30,8 +31,7 @@ def check_summary(record):
     return errors
 
 
-def check_rollout():
-    dist = Path(__file__).resolve().parents[1] / "web" / "dist"
+def check_rollout(dist):
     with urlopen("http://localhost:8090/", timeout=8) as response:
         served = response.read().decode()
     pattern = r'"/assets/index-[A-Za-z0-9_-]+\.(?:js|css)"'
@@ -39,16 +39,27 @@ def check_rollout():
     live = sorted(re.findall(pattern, served))
     print("Serving", live)
     if not local or local != live:
-        return [f"8090 assets differ from web/dist {local}"]
-    return []
+        return [f"8090 assets differ from {dist} {local}"]
+    errors = []
+    for asset in sorted((dist / "assets").iterdir()):
+        if asset.suffix not in {".css", ".js"}:
+            continue
+        with urlopen("http://localhost:8090/assets/" + asset.name, timeout=8) as response:
+            if response.read() != asset.read_bytes():
+                errors.append("8090 content mismatch: " + asset.name)
+    return errors
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dist", type=Path, default=Path(__file__).resolve().parents[1] / "web" / "dist",
+                        help="Build output of the deployed revision when local development has moved on")
+    args = parser.parse_args()
     feed = get("tokens")
     tokens = feed["tokens"]
     record = get("record")
     print("block", feed["block"], "lag", feed["lag_secs"], "tokens", len(tokens))
-    errors = check_summary(record) + check_rollout()
+    errors = check_summary(record) + check_rollout(args.dist)
     if len({t["address"] for t in tokens}) != len(tokens):
         errors.append("duplicate token in feed")
     if record["final_count"] != sum(x["x_24h"] is not None for x in record["items"]):

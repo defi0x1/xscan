@@ -56,15 +56,33 @@ For each non-final flag, on each tick:
 now_x is null once final: the price is no longer followed. Stats of a flagged token stay fresh until then.
 reached 2x = peak >= 2x; lost 90 = 24 h value <= 0.1x; medians and rates only over final flags.
 
+## Import (tokens asked for by address, import.rs)
+One worker, one import at a time; at most 10 queued and 60 started an hour, else "busy"; 15 RPC calls/s inside the shared limit.
+1. Pools: the factory lookups of the filter's age check, as of the cursor. Metadata as in the collector.
+2. One transaction reads the cursor block c and inserts token and pools with status 'imported', first_liq_at = 0. The collector takes
+   over after c. Pool state at c by eth_call, unless the collector has already stored a newer one.
+3. The last 86,400 blocks up to c, newest first, in chunks of 100. OKB price per hour from the price pool, else the current one.
+   At most 50,000 swaps; older ones are then left out. gap_from/gap_to are the blocks still missing: a failed import resumes there.
+- Never flagged, never in /api/tokens or /api/record; no wallet lookups, risk check, logo or links. Volume, swaps and buys: last 24 h.
+- viewed_at is set by GET /api/tokens/{address}, at most once a minute. An hour after the last view it becomes NULL: stats stop and the
+  collector drops the token's V2 and V3 swaps. V4 pools stay followed, as their liquidity is a sum of events. The next GET imports the gap.
+- Tokens no longer followed (older than a day, not flagged) and those with status 'expired' and first_liq_at = 0 are imported too.
+  A token that may still be new is not: it must stay a candidate for the feed.
+
 ## API (JSON, snake_case, times are unix seconds, unknown = null)
 GET /api/tokens -> { now, block, lag_secs, okb_usd, limits:{min_liq,min_buyers,min_sellers,max_age_h}, tokens:[Row] }
   All tokens with a stats row and first_liq_at within 24 h, newest first.
-  Row { address, symbol, name, dex (label), first_liq_at, status, stats_at, archived (no longer followed; then no changes), logo (URL path or null), website, twitter, telegram,
+  Row { address, symbol, name, dex (label), first_liq_at (null when imported), status, imported (bool), stats_at, archived (no longer followed; then no changes), logo (URL path or null), website, twitter, telegram,
         price_usd, mcap_usd, liquidity_usd, volume_usd,
-        swaps, buys, buyers, sellers, wallets_complete, quote_symbol, change_5m, change_1h, change_6h, change_24h (percent; since the first trade when the token is younger),
+        swaps, buys, buyers, sellers, wallets_complete (these three null when imported), quote_symbol, change_5m, change_1h, change_6h, change_24h (percent; since the first trade when the token is younger;
+          imported: null until the loaded history covers the period, 24 h from the oldest stored trade once the import is complete),
         spark:[up to 30 numbers, minute closes, oldest first], risk: Risk|null,
         flag: { at, price_usd, mcap_usd, peak_x, now_x, x_24h (null until final) } | null }
 GET /api/tokens/{address} -> Row + { pools:[{id,dex,quote_symbol}], trades:[{at,is_buy,usd,price_usd,wallet,tx}] (last 50) }; 404 if unknown
+POST /api/import/{address} -> { state, progress (0..1 or null) }: starts an import or returns its state. GET only reads.
+  state: queued | importing | ready (also for any token with numbers here) | not_found (no contract, or no usable ERC-20 metadata) |
+  unsupported (no V2, PotatoSwap or V3 pool against a known quote, or itself a quote) | busy (limit reached or import failed: try later).
+  Every reply has a state: 400 not_found for a malformed address, 404 busy for a GET nobody has started an import for.
 GET /api/tokens/{address}/candles?tf=60|300|900|3600|14400 -> [{ time, open, high, low, close, volume }] from the main pool, no gaps filled
 GET /api/logo/{address} -> PNG up to 96 px, or 404
 GET /api/record -> { total, final_count, reached_2x, median_peak_x, median_24h_x, lost_90 (rates null when final_count = 0),
@@ -84,3 +102,4 @@ swaps.liquidity_usd and is_main are recorded as each swap happens, so missed tic
   so the peak can come out too low or too high.
 - A pool pulled after the 24 h mark but before a late finalisation is recorded as 0.
 - Older V4-only pools are not detected, so such a token can look new.
+- V4 pools older than Xscan are missing from the numbers of an imported token.

@@ -14,19 +14,24 @@ use tokio::{sync::Mutex, time::Instant};
 const BATCH_MAX: usize = 10;
 /// In any one second, every batch item counted. X Layer allows 100 per IP.
 const CALLS_PER_SEC: u32 = 50;
+/// Part of the above that imports may use, so that the live feed never waits for them.
+const IMPORT_CALLS_PER_SEC: u32 = 15;
 const ATTEMPTS: u32 = 6;
 /// Doubles after each attempt.
 const BACKOFF: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 500 });
 
+/// When the calls of the last second went out, and how many.
+type Recent = Mutex<VecDeque<(Instant, u32)>>;
+
+/// The second field is a limit of its own on top of the shared one, see for_imports.
 #[derive(Clone)]
-pub struct Rpc(Arc<Inner>);
+pub struct Rpc(Arc<Inner>, Option<Arc<Recent>>);
 
 struct Inner {
     http: reqwest::Client,
     urls: Vec<String>,
     current: AtomicUsize,
-    /// When the calls of the last second went out, and how many.
-    recent: Mutex<VecDeque<(Instant, u32)>>,
+    recent: Recent,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,12 +48,18 @@ impl Rpc {
             .timeout(Duration::from_secs(15))
             .build()
             .expect("http client");
-        Rpc(Arc::new(Inner {
+        let inner = Inner {
             http,
             urls,
             current: AtomicUsize::new(0),
             recent: Mutex::default(),
-        }))
+        };
+        Rpc(Arc::new(inner), None)
+    }
+
+    /// The same endpoints and overall limit, but at most IMPORT_CALLS_PER_SEC through this handle and its clones.
+    pub fn for_imports(&self) -> Rpc {
+        Rpc(self.0.clone(), Some(Arc::default()))
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -91,12 +102,19 @@ impl Rpc {
     /// Inclusive range, at most 100 blocks.
     pub async fn logs(&self, from: u64, to: u64) -> Result<Vec<RawLog>> {
         let filter = json!([{ "fromBlock": format!("{from:#x}"), "toBlock": format!("{to:#x}"), "topics": [TOPICS] }]);
-        let v = self.call("eth_getLogs", filter).await?;
-        v.as_array()
-            .context("eth_getLogs: not an array")?
+        parse_logs(&self.call("eth_getLogs", filter).await?)
+    }
+
+    /// The same for some contracts only, one result per range.
+    pub async fn logs_of(&self, addresses: &[String], ranges: &[(u64, u64)]) -> Result<Vec<Vec<RawLog>>> {
+        let calls = ranges
             .iter()
-            .map(parse_log)
-            .collect()
+            .map(|(from, to)| {
+                let filter = json!([{ "address": addresses, "fromBlock": format!("{from:#x}"), "toBlock": format!("{to:#x}"), "topics": [TOPICS] }]);
+                ("eth_getLogs".to_string(), filter)
+            })
+            .collect();
+        self.batch(calls).await?.iter().map(|v| parse_logs(v.as_ref().context("eth_getLogs: no answer")?)).collect()
     }
 
     /// eth_call at latest. None when it reverts or returns empty data.
@@ -166,13 +184,10 @@ impl Rpc {
     }
 
     async fn wait_slot(&self, calls: u32) {
-        // Held while sleeping: callers go out in the order they came.
-        let mut recent = self.0.recent.lock().await;
-        while recent.iter().map(|(_, n)| n).sum::<u32>() + calls > CALLS_PER_SEC {
-            let Some((oldest, _)) = recent.pop_front() else { break };
-            tokio::time::sleep_until(oldest + Duration::from_secs(1)).await;
+        if let Some(own) = &self.1 {
+            wait_slot(own, calls, IMPORT_CALLS_PER_SEC).await;
         }
-        recent.push_back((Instant::now(), calls));
+        wait_slot(&self.0.recent, calls, CALLS_PER_SEC).await;
     }
 
     async fn post(&self, url: &str, calls: &[(String, Value)], pending: &[usize]) -> Result<Value> {
@@ -194,6 +209,21 @@ impl Rpc {
         // Errors come with HTTP 400 and a JSON body, so the body is read whatever the status.
         serde_json::from_slice(&bytes).with_context(|| format!("HTTP {status}, body is not JSON"))
     }
+}
+
+async fn wait_slot(recent: &Recent, calls: u32, limit: u32) {
+    // Held while sleeping: callers go out in the order they came.
+    let mut recent = recent.lock().await;
+    while recent.iter().map(|(_, n)| n).sum::<u32>() + calls > limit {
+        let Some((oldest, _)) = recent.pop_front() else { break };
+        tokio::time::sleep_until(oldest + Duration::from_secs(1)).await;
+    }
+    recent.push_back((Instant::now(), calls));
+}
+
+/// A call for `batch`: eth_call as of `block`.
+pub fn call_at(to: &str, data: &str, block: u64) -> (String, Value) {
+    ("eth_call".to_string(), json!([{ "to": to, "data": data }, format!("{block:#x}")]))
 }
 
 /// Stores the final answers in `out`; returns the last error among the others.
@@ -245,6 +275,10 @@ fn hex_bytes(v: &Value) -> Result<Vec<u8>> {
     Ok(alloy_primitives::hex::decode(
         v.as_str().context("expected hex data")?,
     )?)
+}
+
+fn parse_logs(v: &Value) -> Result<Vec<RawLog>> {
+    v.as_array().context("eth_getLogs: not an array")?.iter().map(parse_log).collect()
 }
 
 pub(crate) fn parse_log(v: &Value) -> Result<RawLog> {
@@ -362,6 +396,19 @@ mod tests {
             assert!(calls <= CALLS_PER_SEC, "{calls} calls in a second");
         }
         assert!(sent[10].0 - sent[0].0 < Duration::from_millis(2500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn imports_get_only_their_share() {
+        let rpc = Rpc::new(vec!["http://unused".into()]);
+        let (imports, start) = (rpc.for_imports(), Instant::now());
+        for _ in 0..9 {
+            imports.wait_slot(5).await;
+        }
+        assert_eq!(start.elapsed().as_secs(), 2);
+        // The rest of the shared limit is still free.
+        rpc.wait_slot(CALLS_PER_SEC - IMPORT_CALLS_PER_SEC).await;
+        assert_eq!(start.elapsed().as_secs(), 2);
     }
 
     #[test]

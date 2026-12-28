@@ -2,15 +2,18 @@ CREATE TABLE IF NOT EXISTS cursor (id INTEGER PRIMARY KEY CHECK (id = 1), block 
 CREATE TABLE IF NOT EXISTS tokens (
   address TEXT PRIMARY KEY, symbol TEXT NOT NULL, name TEXT NOT NULL, decimals INTEGER NOT NULL,
   total_supply TEXT NOT NULL,           -- raw uint256, decimal string
-  first_liq_at INTEGER, first_liq_tx TEXT, dev TEXT,
-  status TEXT NOT NULL DEFAULT 'watching', -- watching | flagged | expired | blocked
-  risk TEXT, risk_at INTEGER            -- JSON Risk, and when it was last checked
+  first_liq_at INTEGER, first_liq_tx TEXT, dev TEXT, -- first_liq_at = 0: older than Xscan can tell
+  status TEXT NOT NULL DEFAULT 'watching', -- watching | flagged | expired | blocked | imported
+  risk TEXT, risk_at INTEGER,           -- JSON Risk, and when it was last checked
+  -- Only for status 'imported', see import.rs. A new column must also be added in Db::open.
+  viewed_at INTEGER,                    -- last time someone looked; NULL = no longer followed
+  gap_from INTEGER, gap_to INTEGER      -- blocks whose swaps are still missing; gap_from is NULL once the import is complete
 );
 CREATE TABLE IF NOT EXISTS pools (
   id TEXT PRIMARY KEY,                  -- pair/pool address, or bytes32 for V4
   token TEXT NOT NULL, quote TEXT NOT NULL,
   quote_is_0 INTEGER NOT NULL,          -- 1 when the quote is token0/currency0
-  dex TEXT NOT NULL, created_block INTEGER NOT NULL,
+  dex TEXT NOT NULL, created_block INTEGER NOT NULL, -- 0 for a pool found by an import
   sqrt_price TEXT,                      -- V3/V4 sqrtPriceX96, decimal string
   reserve_quote TEXT, reserve_token TEXT -- V2 from Sync, raw, decimal string
 );

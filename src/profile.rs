@@ -63,7 +63,7 @@ fn next_token(ctx: &Ctx, now: i64) -> Result<Option<String>> {
     ctx.db.with(|c| {
         Ok(c.prepare_cached(
             "SELECT s.token FROM stats s JOIN tokens t ON t.address = s.token LEFT JOIN profiles p ON p.token = s.token
-             WHERE t.first_liq_at >= ?1 AND s.liquidity_usd >= ?2 AND (p.at IS NULL OR (p.logo IS NULL AND p.at < ?3))
+             WHERE (t.first_liq_at >= ?1 OR t.viewed_at IS NOT NULL) AND s.liquidity_usd >= ?2 AND (p.at IS NULL OR (p.logo IS NULL AND p.at < ?3))
              ORDER BY p.at IS NOT NULL, s.liquidity_usd DESC LIMIT 1",
         )?
         .query_row(params![now - 24 * 3600, ctx.cfg.watch_liq / 2.0, now - RETRY_SECS], |r| r.get(0))
