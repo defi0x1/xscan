@@ -5,6 +5,8 @@ export interface Paid { token: string; boosts: number; active: boolean }
 export function outcome(paid: Paid[] | null, token: string, shown: number | null): { at: "live" | "hidden"; boosts: number } | null {
   const mine = paid?.filter((x) => x.token === token) ?? [];
   if (!mine.length || shown == null) return null;
-  const boosts = mine.reduce((n, x) => n + x.boosts, 0);
-  return { at: mine.some((x) => x.active) && shown > 0 ? "live" : "hidden", boosts };
+  const active = mine.filter((x) => x.active);
+  const live = active.length > 0 && shown > 0;
+  const boosts = (live ? active : mine).reduce((n, x) => n + x.boosts, 0);
+  return { at: live ? "live" : "hidden", boosts };
 }

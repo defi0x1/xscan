@@ -18,3 +18,8 @@ test("counted, but the token does not show boosts", () => {
 test("ended, while somebody else still boosts the token", () => {
   assert.deepEqual(outcome([{ token: T, boosts: 10, active: false }], T, 50), { at: "hidden", boosts: 10 });
 });
+test("a transaction with mixed expiry times only reports the active amount as live", () => {
+  const paid = [{ token: T, boosts: 10, active: false }, { token: T, boosts: 50, active: true }];
+  assert.deepEqual(outcome(paid, T, 50), { at: "live", boosts: 50 });
+  assert.deepEqual(outcome(paid, T, 0), { at: "hidden", boosts: 60 });
+});
