@@ -366,3 +366,7 @@ ul, ol { list-style: none; }
   .d-tf { padding: 2px 4px; gap: 2px; } .d-tf .tfs button { min-width: 33px; padding: 0 3px; height: 44px; font-size: 12px; } .rng button { height: 40px; min-width: 32px; padding: 0 4px; } .d-chart { height: 280px; } .btn { height: 44px; } .more button { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Xscan's own channels */
+.channels { display: flex; align-items: center; gap: 2px; } .channels > * { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--low); } .channels a:hover { color: var(--hi, #fff); background: var(--panel); } .channels .ic { width: 15px; height: 15px; } .channels svg[viewBox="0 0 24 24"] { fill: currentColor; stroke: none; }
+main > .channels { justify-content: center; gap: 12px; padding: 20px 0 28px; } main > .channels > * { width: 44px; height: 44px; } main > .channels .ic { width: 20px; height: 20px; }

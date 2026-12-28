@@ -135,6 +135,20 @@ export function CopyAddress({ address, full }: { address: string; full?: boolean
     </button>
   );
 }
+const DISCORD = "M20.3 4.4A19.8 19.8 0 0 0 15.4 2.9l-.6 1.2a18.3 18.3 0 0 0-5.5 0L8.6 2.9a19.7 19.7 0 0 0-4.9 1.5C.6 9.1-.3 13.6.1 18.1a19.9 19.9 0 0 0 6 3l1.3-2a13 13 0 0 1-1.9-.9l.4-.3a14.2 14.2 0 0 0 12.1 0l.4.3a12.3 12.3 0 0 1-1.9.9l1.3 2a19.8 19.8 0 0 0 6-3c.5-5.2-.8-9.7-3.5-13.7zM8 15.3c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4zm8 0c-1.2 0-2.2-1.1-2.2-2.4s1-2.4 2.2-2.4 2.2 1.1 2.2 2.4-1 2.4-2.2 2.4z";
+/** Xscan's own channels. Fill in a URL and the icon becomes a link. */
+const CHANNELS = [["x", "X", ""], ["plane", "Telegram", ""], ["discord", "Discord", ""]] as const;
+export function Channels() {
+  const t = useT();
+  return (
+    <span className="channels">{CHANNELS.map(([icon, name, url]) => {
+      const art = icon === "discord" ? <svg className="ic" viewBox="0 0 24 24" aria-hidden="true"><path d={DISCORD} /></svg> : <Icon name={icon} />;
+      return (url as string)
+        ? <a key={name} href={url} target="_blank" rel="noopener noreferrer" aria-label={name} data-tip={name}>{art}</a>
+        : <span key={name} role="img" aria-label={name + ", " + t("soon")} data-tip={name + ": " + t("soon")}>{art}</span>;
+    })}</span>
+  );
+}
 /** Links the token's creator entered. */
 export function Social({ d }: { d: Token }) {
   const t = useT();

@@ -7,7 +7,7 @@ import { arrange, Empty, FeedRow, Head, NEW, REAL, RECORD, Skeleton, type Sort }
 import { How, RecordRow, Summary } from "./Record";
 import { entry, PATHS, plainClick, readRoute, type Tab, useMedia, useRoute, useSaved } from "./route";
 import { type Key, type Lang, LangContext, translate, useT } from "./text";
-import { Avatar, Icon, isDead, Mark, riskLevel, Tick, Tip, TipLayer } from "./ui";
+import { Avatar, Channels, Icon, isDead, Mark, riskLevel, Tick, Tip, TipLayer } from "./ui";
 
 const NAV: [Tab, Key, "flag" | "spark" | "record" | "star"][] = [["real", "tabReal", "flag"], ["new", "tabNew", "spark"], ["record", "tabRecord", "record"], ["watch", "tabWatch", "star"]];
 const FIRST: Record<Tab, Sort> = { real: ["flaggedAgo", -1], new: ["age", -1], record: ["flagAt", -1], watch: ["age", -1] };
@@ -250,7 +250,7 @@ export function App() {
                 {okb}
                 {busy > 3 && <Tip text={t("walletsBusy", { n: busy })} focusable className="busy"><i><u style={{ width: (1 - busy / Math.max(busy, followed)) * 100 + "%" }} /></i></Tip>}
               </div>
-              <div className="foot">{langButton}{MOCK && <span className="sample">{t("sample")}</span>}</div>
+              <div className="foot">{langButton}<Channels />{MOCK && <span className="sample">{t("sample")}</span>}</div>
             </footer>
           </>}
         </aside>
@@ -327,6 +327,7 @@ export function App() {
               )}
               {hidden > 0 && !!rows?.length && <p className="more">{t("hidden", { n: hidden })} <button type="button" onClick={() => setFilter(NONE)}>{t("showAll")}</button></p>}
             </div>
+            {!wide && <Channels />}
           </main>
           {open && <div className="detail" key={open}><Detail address={open} row={openRow} rowAt={data.feedAt} limits={limits} rule={rule} version={data.version} starred={stars.includes(open)} onStar={onStar} onClose={onClose} /></div>}
         </div>
