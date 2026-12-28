@@ -1,4 +1,4 @@
-"""Read-only checks against the local Xscan frontend proxy. Run with python3 tests/audit_live.py."""
+"""GET-only checks against the deployed Xscan UI and API. Run with python3 tests/audit_live.py."""
 import argparse
 import json
 import re
@@ -6,12 +6,18 @@ import sqlite3
 from pathlib import Path
 from math import isclose
 from statistics import median
-from urllib.request import urlopen
+from subprocess import check_output
+
+
+SITE = "https://xscan.pages.dev"
+
+
+def fetch(path):
+    return check_output(["curl", "--fail", "--silent", "--show-error", "--max-time", "10", SITE + path])
 
 
 def get(path):
-    with urlopen("http://localhost:5173/api/" + path, timeout=8) as response:
-        return json.load(response)
+    return json.loads(fetch("/api/" + path))
 
 
 def check_summary(record):
@@ -33,21 +39,19 @@ def check_summary(record):
 
 
 def check_rollout(dist):
-    with urlopen("http://localhost:8090/", timeout=8) as response:
-        served = response.read().decode()
+    served = fetch("/").decode()
     pattern = r'"/assets/index-[A-Za-z0-9_-]+\.(?:js|css)"'
     local = sorted(re.findall(pattern, (dist / "index.html").read_text()))
     live = sorted(re.findall(pattern, served))
     print("Serving", live)
     if not local or local != live:
-        return [f"8090 assets differ from {dist} {local}"]
+        return [f"deployed assets differ from {dist} {local}"]
     errors = []
     for asset in sorted((dist / "assets").iterdir()):
         if asset.suffix not in {".css", ".js"}:
             continue
-        with urlopen("http://localhost:8090/assets/" + asset.name, timeout=8) as response:
-            if response.read() != asset.read_bytes():
-                errors.append("8090 content mismatch: " + asset.name)
+        if fetch("/assets/" + asset.name) != asset.read_bytes():
+            errors.append("deployed content mismatch: " + asset.name)
     return errors
 
 
@@ -90,6 +94,8 @@ def main():
     record = get("record")
     print("block", feed["block"], "lag", feed["lag_secs"], "tokens", len(tokens))
     errors = check_summary(record) + check_rollout(args.dist)
+    if feed["lag_secs"] is None or feed["lag_secs"] >= 30:
+        errors.append("feed lag missing or >= 30 seconds")
     if args.migration:
         errors.extend(check_migration(*args.migration))
     if len({t["address"] for t in tokens}) != len(tokens):
@@ -105,6 +111,7 @@ def main():
     for t in tokens:
         if t.get("buys") is not None and not 0 <= t["buys"] <= t["swaps"]:
             errors.append("invalid buy count " + t["address"])
+    # GET detail can queue a history import. Only inspect finalized flags on public data.
     recent = [x for x in record["items"] if x["x_24h"] is not None][:3]
     for item in recent:
         detail = get("tokens/" + item["address"])

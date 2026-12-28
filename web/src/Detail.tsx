@@ -72,7 +72,11 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
   const [again, setAgain] = useState(0), [step, setStep] = useState(0), turn = version + "." + again + "." + step;
   const token = usePolled<TokenDetail>("/tokens/" + address, turn), given = token.value;
   // Unknown to Xscan, known without a single number, or no longer followed: ask for its history. Flagged tokens keep their final result.
-  const imp = useImport(address, row?.price_usd == null && (token.error === "missing" && !given || !!given && !given.flag && (given.archived || given.price_usd == null && given.liquidity_usd == null)));
+  // A watchlist row can still carry the last price after tracking stopped.
+  const needsHistory = given
+    ? !given.flag && (!!given.archived || (given.price_usd == null && given.liquidity_usd == null && row?.price_usd == null))
+    : token.error === "missing" && !row?.flag && row?.price_usd == null;
+  const imp = useImport(address, needsHistory);
   useEffect(() => setStep(imp.step), [imp.step]);
   const asking = imp.state === "queued" || imp.state === "importing";
   // A period longer than the token's life is its whole life, so it gets the same candles. Fixed once known: the candles must not switch by themselves.
@@ -127,6 +131,9 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
   return (
     <>
       {stale && <p className="stale" role="status">{t("stale")} {retry}</p>}
+      {given?.archived && !given.flag && !blank && (imp.state === "busy" || imp.state === "error") && (
+        <p className="stale" role="status">{t(imp.state === "busy" ? "impBusyP" : "impErrP")} <button type="button" className="again" onClick={imp.retry}>{t("retry")}</button></p>
+      )}
       <div className="d-body">
         <div className="d-left">
           {top}
