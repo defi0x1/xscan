@@ -1,3 +1,4 @@
+import { copyText } from "./clipboard";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Limits, Risk, Token } from "./api";
@@ -130,10 +131,16 @@ export function Avatar({ d }: { d: { address: string; symbol: string; logo?: str
 /** An address as quiet text; click to copy, with the result shown in place. */
 export function CopyAddress({ address, full }: { address: string; full?: boolean }) {
   const t = useT(), [done, setDone] = useState<boolean | null>(null);
-  useEffect(() => { if (done == null) return; const id = setTimeout(() => setDone(null), 1600); return () => clearTimeout(id); }, [done]);
+  useEffect(() => { if (!done) return; const id = setTimeout(() => setDone(null), 1600); return () => clearTimeout(id); }, [done]);
+  if (done === false) return (
+    <label className="manual-copy">
+      <span role="status">{t("copyFail")}</span>
+      <input readOnly autoFocus value={address} onFocus={(e) => e.currentTarget.select()} onBlur={() => setDone(null)} />
+    </label>
+  );
   return (
     <button type="button" className={"ca" + (full ? " full" : "")} aria-label={t("copy", { a: address })} onClick={() => copyText(address).then(setDone)}>
-      <span>{full ? address : short(address)}</span>{done == null ? <Icon name="copy" /> : <b role="status">{t(done ? "copied" : "copyFail")}</b>}
+      <span>{full ? address : short(address)}</span>{done == null ? <Icon name="copy" /> : <b role="status">{t("copied")}</b>}
     </button>
   );
 }
@@ -164,18 +171,6 @@ export function Star({ on, symbol, onClick, label }: { on: boolean; symbol: stri
 const DEX: Record<string, string> = { "Uniswap V2": "v2", "Uniswap V3": "v3", "Uniswap V4": "v4", PotatoSwap: "po" };
 /** "Uniswap V3" becomes "Uni V3" in the narrow badge. */
 export const Dex = ({ name }: { name: string | null }) => (name ? <span className={"dex " + (DEX[name] ?? "")} data-tip={name}>{name.replace("Uniswap", "Uni").replace("PotatoSwap", "Potato")}</span> : null);
-
-export async function copyText(s: string): Promise<boolean> {
-  try { await navigator.clipboard.writeText(s); return true; } catch {
-    // The clipboard API needs HTTPS or localhost.
-    const a = document.createElement("textarea"), focus = document.activeElement as HTMLElement | null;
-    a.value = s; a.style.position = "fixed"; a.style.opacity = "0";
-    document.body.append(a); a.select();
-    const ok = document.execCommand("copy");
-    a.remove(); focus?.focus();
-    return ok;
-  }
-}
 
 /** Four digits do not fit beside the bar; the exact count is in the title. */
 const fCount = (n: number) => (n < 1000 ? String(n) : n < 9950 ? (n / 1000).toFixed(1) + "K" : Math.round(n / 1000) + "K");

@@ -3,7 +3,8 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import { get, NotFound, now, type Token, useClock } from "./api";
 import { dayClock, fAge, fLong, fNum, fUsd, has, short } from "./format";
 import { type Key, LangContext, useT } from "./text";
-import { Avatar, CopyAddress, copyText, Icon, isDead } from "./ui";
+import { copyText } from "./clipboard";
+import { Avatar, CopyAddress, Icon, isDead } from "./ui";
 import { outcome, type Paid } from "./boostPaid";
 import { balanceOf, connect, currentAccount, findWallets, isAddress, moveToChain, okbFor, okbText, onChain, type Problem, sendBoost, succeeded, type Wallet, WalletError } from "./wallet";
 import "./boost.css";

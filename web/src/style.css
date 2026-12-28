@@ -276,6 +276,8 @@ ul, ol { list-style: none; }
 .d-top .ava { width: 34px; height: 34px; }
 .d-id { flex: 0 1 auto; min-width: 0; } .d-id h1 { font-size: 17px; line-height: 1.25; letter-spacing: -.015em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .d-id .quote { margin-left: 4px; font-size: 13px; }
 .d-id p { display: flex; align-items: center; gap: 7px; color: var(--low); font-size: 12px; white-space: nowrap; }
+.manual-copy { display: grid; gap: 4px; width: min(160px, 40vw); white-space: normal; font-size: 12px; color: var(--fg); }
+.manual-copy input { width: 100%; min-width: 0; height: 44px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font-size: 16px; }
 .ca { display: inline-flex; align-items: center; gap: 5px; color: var(--mid); min-height: 20px; } .ca:hover { color: var(--fg); } .ca .ic { width: 12px; height: 12px; color: var(--low); } .ca b { color: var(--fg); font-weight: 600; } .ca.full { grid-column: 1 / -1; justify-content: space-between; width: 100%; font-size: 12px; text-align: left; min-height: 32px; } .ca.full span { overflow-wrap: anywhere; }
 .d-ca { padding-left: 9px; border-left: 1px solid var(--edge); }
 .social { display: flex; gap: 2px; } .social a { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; color: var(--mid); } .social a:hover { background: var(--raised); color: var(--fg); } .social .ic { width: 15px; height: 15px; }
