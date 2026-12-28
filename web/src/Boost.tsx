@@ -4,7 +4,7 @@ import { get, NotFound, now, type Token, useClock } from "./api";
 import { dayClock, fAge, fLong, fNum, fUsd, has, short } from "./format";
 import { type Key, LangContext, useT } from "./text";
 import { copyText } from "./clipboard";
-import { Avatar, CopyAddress, Icon, isDead } from "./ui";
+import { Avatar, CopyAddress, Icon, isDead, ManualCopy } from "./ui";
 import { outcome, type Paid } from "./boostPaid";
 import { balanceOf, connect, currentAccount, findWallets, isAddress, moveToChain, okbFor, okbText, onChain, type Problem, sendBoost, succeeded, type Wallet, WalletError } from "./wallet";
 import "./boost.css";
@@ -107,7 +107,7 @@ export function BoostDialog({ d, open, page, onLive }: { onLive: () => void; /**
   const t = useT(), zh = useContext(LangContext) === "zh", info = useContext(BoostContext);
   const box = useRef<HTMLDialogElement>(null), run = useRef(0);
   const [step, setStep] = useState<Step>({ at: "pack" }), [size, setSize] = useState<number>();
-  const [wallets, setWallets] = useState<Wallet[]>(), [slow, setSlow] = useState(false), [copied, setCopied] = useState(false);
+  const [wallets, setWallets] = useState<Wallet[]>(), [slow, setSlow] = useState(false), [copied, setCopied] = useState<boolean | null>(null);
   const symbol = d.symbol || short(d.address), pack = info?.packs.find((p) => p.boosts === size) ?? info?.packs[0];
 
   useEffect(() => {
@@ -212,7 +212,8 @@ export function BoostDialog({ d, open, page, onLive }: { onLive: () => void; /**
         <ul className="b-wal">{wallets.map((w) => <li key={w.id}><button type="button" onClick={() => choose(w)}>{w.icon ? <img src={w.icon} alt="" width={28} height={28} /> : <span className="b-sq"><Icon name="globe" /></span>}{w.name || t("bWalAny")}</button></li>)}</ul>
       </> : <>
         <p>{t("bNoWalPhone")}</p>
-        <button type="button" className="b-alt" onClick={() => copyText(location.href).then(setCopied)}><Icon name={copied ? "check" : "copy"} />{t(copied ? "copied" : "bCopyPage")}</button>
+        {copied === false ? <ManualCopy text={location.href} onDone={() => setCopied(null)} />
+          : <button type="button" className="b-alt" onClick={() => copyText(location.href).then(setCopied)}><Icon name={copied ? "check" : "copy"} />{t(copied ? "copied" : "bCopyPage")}</button>}
         <p>{t("bNoWalDesk")}</p>
         <div className="b-links"><Out href="https://web3.okx.com/download">OKX Wallet</Out><Out href="https://metamask.io/download/">MetaMask</Out></div>
       </>}

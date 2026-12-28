@@ -16,10 +16,9 @@ test("clipboard denied with no fallback returns a manual copy result", async (t)
   assert.equal(await copyText("0xabc"), false);
   for (const mode of ["success", "failure", "throw"]) {
     const events = [];
-    document.activeElement = {
-      closest: () => ({ append: f => events.push(f.value) }),
-      focus: () => events.push("focus"),
-    };
+    document.activeElement = { focus: () => events.push("focus") };
+    // Inside the open dialog, wherever the focus is.
+    document.querySelector = q => q === "dialog[open]" ? { append: f => events.push(f.value) } : null;
     document.createElement = () => ({ style: {}, select: () => events.push("select"), remove: () => events.push("remove") });
     document.execCommand = action => {
       events.push(action);

@@ -128,16 +128,21 @@ export function Avatar({ d }: { d: { address: string; symbol: string; logo?: str
   const src = d.logo;
   return <img className="ava" src={src} alt="" width={28} height={28} loading="lazy" decoding="async" onError={() => setBroken(src)} />;
 }
+/** The whole text, selected, for when the browser refuses to copy. */
+export function ManualCopy({ text, onDone }: { text: string; onDone: () => void }) {
+  const t = useT();
+  return (
+    <label className="manual-copy">
+      <span role="status">{t("copyFail")}</span>
+      <input readOnly autoFocus value={text} onFocus={(e) => e.currentTarget.select()} onBlur={onDone} />
+    </label>
+  );
+}
 /** An address as quiet text; click to copy, with the result shown in place. */
 export function CopyAddress({ address, full }: { address: string; full?: boolean }) {
   const t = useT(), [done, setDone] = useState<boolean | null>(null);
   useEffect(() => { if (!done) return; const id = setTimeout(() => setDone(null), 1600); return () => clearTimeout(id); }, [done]);
-  if (done === false) return (
-    <label className="manual-copy">
-      <span role="status">{t("copyFail")}</span>
-      <input readOnly autoFocus value={address} onFocus={(e) => e.currentTarget.select()} onBlur={() => setDone(null)} />
-    </label>
-  );
+  if (done === false) return <ManualCopy text={address} onDone={() => setDone(null)} />;
   return (
     <button type="button" className={"ca" + (full ? " full" : "")} aria-label={t("copy", { a: address })} onClick={() => copyText(address).then(setDone)}>
       <span>{full ? address : short(address)}</span>{done == null ? <Icon name="copy" /> : <b role="status">{t("copied")}</b>}

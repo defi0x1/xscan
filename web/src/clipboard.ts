@@ -9,8 +9,8 @@ export async function copyText(text: string): Promise<boolean> {
     field.value = text;
     field.style.position = "fixed";
     field.style.opacity = "0";
-    // A modal makes everything outside it inert.
-    const container = focus?.closest("dialog[open]") ?? document.body;
+    // A modal makes everything outside it inert. Not found through the focus: Safari does not focus a clicked button.
+    const container = document.querySelector("dialog[open]") ?? document.body;
     try {
       container.append(field);
       field.select();
