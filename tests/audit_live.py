@@ -6,10 +6,10 @@ import sqlite3
 from pathlib import Path
 from math import isclose
 from statistics import median
-from subprocess import check_output
+from subprocess import check_output, run
 
 
-SITE = "https://xscan.pages.dev"
+SITE = "https://www.xscanlayer.com"
 
 
 def fetch(path):
@@ -18,6 +18,30 @@ def fetch(path):
 
 def get(path):
     return json.loads(fetch("/api/" + path))
+
+
+def check_ticks(ticks):
+    if len(ticks) < 2 or any(t.get("block") is None for t in ticks):
+        return ["missing SSE block samples"]
+    if any(t.get("lag_secs") is None or t["lag_secs"] >= 30 for t in ticks):
+        return ["SSE lag missing or >= 30 seconds"]
+    blocks = [t["block"] for t in ticks]
+    if blocks != sorted(blocks) or blocks[-1] == blocks[0]:
+        return ["SSE blocks stalled or regressed"]
+    return []
+
+
+def check_stream():
+    # Ticks arrive every five seconds. A healthy stream stays open until curl times out.
+    response = run(["curl", "--fail", "--silent", "--no-buffer", "--max-time", "13",
+                    SITE + "/api/events"], capture_output=True)
+    if response.returncode != 28:
+        return [f"SSE ended before sampling finished (curl {response.returncode})"]
+    events = response.stdout.replace(b"\r\n", b"\n").split(b"\n\n")[:-1]
+    ticks = [json.loads(line[5:]) for event in events if b"event: tick" in event.splitlines()
+             for line in event.splitlines() if line.startswith(b"data:")]
+    print("SSE block/lag", [(t.get("block"), t.get("lag_secs")) for t in ticks])
+    return check_ticks(ticks)
 
 
 def check_summary(record):
@@ -93,7 +117,7 @@ def main():
     tokens = feed["tokens"]
     record = get("record")
     print("block", feed["block"], "lag", feed["lag_secs"], "tokens", len(tokens))
-    errors = check_summary(record) + check_rollout(args.dist)
+    errors = check_summary(record) + check_rollout(args.dist) + check_stream()
     if feed["lag_secs"] is None or feed["lag_secs"] >= 30:
         errors.append("feed lag missing or >= 30 seconds")
     if args.migration:
