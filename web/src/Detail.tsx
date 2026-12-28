@@ -69,10 +69,10 @@ function PoolLink({ id }: { id: string }) {
   return <a href={(contract ? "https://web3.okx.com/explorer/xlayer/address/" : "https://www.geckoterminal.com/x-layer/pools/") + id} target="_blank" rel="noopener noreferrer" aria-label={label} data-tip={label}><Icon name="out" /></a>;
 }
 
-interface Props { address: string; /** The same token in the feed, and when that feed was requested. */ row: Token | undefined; rowAt: number; limits: Limits | undefined; rule: Record<string, string | number> | undefined; version: number; starred: boolean; onStar: (a: string) => void; onClose: () => void }
+interface Props { address: string; /** The same token in the feed. */ row: Token | undefined; limits: Limits | undefined; rule: Record<string, string | number> | undefined; version: number; starred: boolean; onStar: (a: string) => void; onClose: () => void }
 
 /** Rendered with the address as key, so its state never leaks from one token to the next. */
-export function Detail({ address, row, rowAt, limits, rule, version, starred, onStar, onClose }: Props) {
+export function Detail({ address, row, limits, rule, version, starred, onStar, onClose }: Props) {
   const t = useT(), zh = useContext(LangContext) === "zh";
   const [picked, setPicked] = useState<number>(), [range, setRange] = useState<number>(0);
   const [again, setAgain] = useState(0), [step, setStep] = useState(0), turn = version + "." + again + "." + step;
@@ -95,8 +95,8 @@ export function Detail({ address, row, rowAt, limits, rule, version, starred, on
   useEffect(() => { back.current?.focus({ preventScroll: true }); }, []);
 
   const full = token.value, stale = (full && token.error) || (candles.value && candles.error);
-  // Whichever was asked for last has the current numbers.
-  const d: Token | undefined = !full || (row && rowAt > token.at) ? row ?? full : full, f = d?.imported ? null : d?.flag;
+  // By the time of the numbers, not of the request: the feed may come from a cache that is a few seconds old.
+  const d: Token | undefined = !full || (row && (row.stats_at ?? 0) > (full.stats_at ?? 0)) ? row ?? full : full, f = d?.imported ? null : d?.flag;
   const retry = <button type="button" className="again" onClick={() => setAgain((n) => n + 1)}>{t("retry")}</button>;
   const age = useClock(() => (d?.first_liq_at ? t("old", { t: fAge(now() - d.first_liq_at, t) }) : ""));
   const top = (

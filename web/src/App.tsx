@@ -329,7 +329,7 @@ export function App() {
             </div>
             {!wide && <Channels />}
           </main>
-          {open && <div className="detail" key={open}><Detail address={open} row={openRow} rowAt={data.feedAt} limits={limits} rule={rule} version={data.version} starred={stars.includes(open)} onStar={onStar} onClose={onClose} /></div>}
+          {open && <div className="detail" key={open}><Detail address={open} row={openRow} limits={limits} rule={rule} version={data.version} starred={stars.includes(open)} onStar={onStar} onClose={onClose} /></div>}
         </div>
         {phone && (
           <dialog className="sheet" ref={sheet} aria-label={t("filtersH")} onClick={(e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
