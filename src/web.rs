@@ -732,11 +732,13 @@ async fn boost_payment(State(app): State<Arc<App>>, Path(tx): Path<String>) -> A
     if app.ctx.cfg.boost_contract.is_none() {
         return Ok(Json(json!([])));
     }
-    let tx = tx.to_lowercase();
+    let (tx, now) = (tx.to_lowercase(), now_of(*app.latest.borrow()));
     let paid = app
         .db(move |c| {
-            let mut st = c.prepare_cached("SELECT token, boosts FROM boosts WHERE tx = ?1 ORDER BY log_index")?;
-            let rows = st.query_map([tx], |r| Ok(json!({ "token": r.get::<_, String>(0)?, "boosts": r.get::<_, i64>(1)? })))?;
+            let mut st = c.prepare_cached("SELECT token, boosts, IFNULL(ends_at > ?2, 0) FROM boosts WHERE tx = ?1 ORDER BY log_index")?;
+            let rows = st.query_map((tx, now), |r| {
+                Ok(json!({ "token": r.get::<_, String>(0)?, "boosts": r.get::<_, i64>(1)?, "active": r.get::<_, bool>(2)? }))
+            })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
         .await?;
@@ -1069,7 +1071,13 @@ mod tests {
 
         // b0 is number 21: gone from the list, still found by itself. In capitals too, as some wallets write a hash.
         assert!(recent.iter().all(|x| x["tx"] != "b0"));
-        assert_eq!(s.json("/api/boosts/B0").await, json!([{ "token": A, "boosts": 10 }]));
+        assert_eq!(s.json("/api/boosts/B0").await, json!([{ "token": A, "boosts": 10, "active": true }]));
+        // b21 bought nothing. b0 ends at the same second as the clock, then before it, while others go on.
+        assert_eq!(s.json("/api/boosts/b21").await, json!([{ "token": A, "boosts": 0, "active": false }]));
+        for (ends, active) in [(NOW + 1, true), (NOW, false), (NOW - 1, false)] {
+            s.exec("UPDATE boosts SET ends_at = ?1 WHERE tx = 'b0'", [ends]);
+            assert_eq!(s.json("/api/boosts/b0").await, json!([{ "token": A, "boosts": 10, "active": active }]), "{ends}");
+        }
         assert_eq!(s.json("/api/boosts/b99").await, json!([]));
     }
 

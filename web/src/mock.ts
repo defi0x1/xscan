@@ -123,7 +123,7 @@ export const mock: Api = (() => {
       if (state === 'error') throw new Error('mock');
       const n = sec(), m = /^\/tokens\/(0x[0-9a-f]{40})(\/candles\?tf=(\d+))?$/.exec(path);
       if (path === '/tokens') return wait({ now: n, block: 48211730 + ticks * 5, lag_secs: lag(), okb_usd: 48.21, limits: LIM, tokens: withTrending(tokens.map(row)).sort((a, b) => b.first_liq_at - a.first_liq_at) });
-      if (path.startsWith('/boosts/')) return wait(paid.filter((x) => x.tx === path.slice(8)).map(({ token, boosts }) => ({ token, boosts })));
+      if (path.startsWith('/boosts/')) return wait(paid.filter((x) => x.tx === path.slice(8)).map(({ token, boosts, ends_at }) => ({ token, boosts, active: ends_at > sec() })));
       if (path === '/boosts') return wait(PARAMS.get('boost') === 'off' ? { enabled: false } : { enabled: true, contract: CONTRACT, treasury: TREASURY, chain_id: 196, okb_usd: PARAMS.get('boost') === 'noprice' ? null : 48.21, usd_per_boost: 1, packs: PACKS, golden_from: 200, total_usd: paid.reduce((s, x) => s + x.usd, 0), total_okb: paid.reduce((s, x) => s + x.usd, 0) / 48.21, count: paid.length, recent: paid.slice(0, 20) });
       if (path === '/record') {
         const items = [...tokens.filter((k) => k.flag).map((k) => { const r = row(k); return { address: k.address, symbol: k.symbol, name: k.name, at: r.flag.at, mcap_usd: r.flag.mcap_usd, peak_x: r.flag.peak_x, now_x: r.flag.now_x, x_24h: null }; }), ...old].sort((a, b) => b.at - a.at), f = items.filter((x) => x.x_24h != null);

@@ -4,7 +4,7 @@ import { get, NotFound, now, type Token, useClock } from "./api";
 import { dayClock, fAge, fLong, fNum, fUsd, has, short } from "./format";
 import { type Key, LangContext, useT } from "./text";
 import { Avatar, CopyAddress, copyText, Icon, isDead } from "./ui";
-import { outcome } from "./boostPaid";
+import { outcome, type Paid } from "./boostPaid";
 import { balanceOf, connect, currentAccount, findWallets, isAddress, moveToChain, okbFor, okbText, onChain, type Problem, sendBoost, succeeded, type Wallet, WalletError } from "./wallet";
 import "./boost.css";
 
@@ -161,7 +161,7 @@ export function BoostDialog({ d, open, page, onLive }: { onLive: () => void; /**
     const { quote, hash } = step, began = Date.now();
     let on = true, timer = 0;
     const look = async () => {
-      const [ok, paid, token] = await Promise.all([succeeded(quote.wallet.provider, hash), get<{ token: string; boosts: number }[]>("/boosts/" + hash).catch(() => null), get<Token>("/tokens/" + d.address).catch(() => null)]);
+      const [ok, paid, token] = await Promise.all([succeeded(quote.wallet.provider, hash), get<Paid[]>("/boosts/" + hash).catch(() => null), get<Token>("/tokens/" + d.address).catch(() => null)]);
       if (!on) return;
       if (ok === false) return setStep({ at: "error", why: "failed", hash, quote });
       const end = outcome(paid, d.address, token && (token.boosts ?? 0));
