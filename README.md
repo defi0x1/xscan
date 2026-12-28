@@ -70,3 +70,11 @@ copying only the `.db` file is not, because recent writes are in the `-wal` file
 
 To restore, stop the service, delete `xscan.db-wal` and `xscan.db-shm`, put the copy in place of `xscan.db` (owner
 `xscan`) and start the service.
+
+## Production
+
+- Frontend: Cloudflare Pages project `xscan`. `cd web && npm run build && npx wrangler pages deploy dist --project-name xscan --branch main`. The Pages secret `BACKEND_URL` points to the server.
+- Backend: Fly.io app `xscan-api`, one machine in Singapore with the database on volume `data`. `fly deploy --app xscan-api --ha=false`. Never scale it past one machine: each would keep its own track record.
+- Keys: `fly secrets set OKX_KEY=... OKX_SECRET=... OKX_PASSPHRASE=... --app xscan-api`.
+- To replace the database, upload it as `/data/seed.db` (`fly ssh sftp put`) and restart the machine.
+- `npm run dev` uses the production API.
