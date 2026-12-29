@@ -1,4 +1,4 @@
-"""GET-only checks against the deployed Xscan UI and API. Run with python3 tests/audit_live.py."""
+"""GET-only checks against a running Xscan server. Run with python3 tests/audit_live.py."""
 import argparse
 import json
 import re
@@ -9,7 +9,7 @@ from statistics import median
 from subprocess import check_output, run
 
 
-SITE = "https://www.xscanlayer.com"
+SITE = "http://127.0.0.1:8090"
 
 
 def fetch(path):

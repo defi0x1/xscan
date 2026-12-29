@@ -1,5 +1,5 @@
 # One machine only: SQLite lives on its volume, and two copies would keep two different track records.
-app = "xscan-api"
+app = "your-app-name"
 primary_region = "sin"
 
 [build]

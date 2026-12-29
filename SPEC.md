@@ -2,8 +2,7 @@
 
 Live web app that lists new X Layer tokens with real trading and keeps a public record of how each one did.
 This file is what code must follow.
-Rust, one process, one SQLite file. Simple code; no speculative options. Shared files
-(lib, types, constants, config, db, schema.sql, main, Cargo.toml) belong to the lead: ask, do not edit.
+Rust, one process, one SQLite file. Simple code; no speculative options.
 
 ## Flow
 collector -> (commits, then broadcasts Tick) -> filter writes `stats` and `flags` -> web API -> browser.
