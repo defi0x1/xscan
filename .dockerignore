@@ -1,10 +1,7 @@
-target*
-web/node_modules
-web/dist
-web/.wrangler
-*.db
-*.db-*
-.env
 .git
+.github
 docs
-tests
+**/target
+**/node_modules
+web/dist
+.env
