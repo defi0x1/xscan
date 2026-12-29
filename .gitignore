@@ -1,8 +1,5 @@
 target
-target-*
+node_modules
+dist
 .env
-*.db
-*.db-*
-web/node_modules
-web/dist
-.wrangler
+.DS_Store
