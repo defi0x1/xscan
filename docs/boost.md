@@ -58,4 +58,3 @@ buyback comes later: one that buys on a schedule is easy to trade against.
 
 Without `BOOST_CONTRACT` the server reports no boost feature and the site shows nothing of it. Going live means: deploy the
 contract with the project wallet, set `BOOST_CONTRACT` on the server, redeploy.
-

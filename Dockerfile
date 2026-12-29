@@ -16,5 +16,4 @@ RUN cargo build --release --locked
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /app/target/release/xscan /usr/local/bin/xscan
-COPY deploy/start.sh /start.sh
-CMD ["sh", "/start.sh"]
+CMD ["xscan"]
