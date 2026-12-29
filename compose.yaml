@@ -1,0 +1,45 @@
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: xscan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-xscan}
+      POSTGRES_DB: xscan
+    volumes:
+      - db:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U xscan -d xscan -h 127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  xscan:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://xscan:${POSTGRES_PASSWORD:-xscan}@db:5432/xscan
+      LISTEN: 0.0.0.0:8090
+      # From the shell or .env. The server treats an empty value as unset.
+      RPC_URLS: ${RPC_URLS:-}
+      OKX_KEY: ${OKX_KEY:-}
+      OKX_SECRET: ${OKX_SECRET:-}
+      OKX_PASSPHRASE: ${OKX_PASSPHRASE:-}
+      MIN_LIQ: ${MIN_LIQ:-}
+      MIN_BUYERS: ${MIN_BUYERS:-}
+      MIN_SELLERS: ${MIN_SELLERS:-}
+      MAX_AGE_H: ${MAX_AGE_H:-}
+      WATCH_LIQ: ${WATCH_LIQ:-}
+      BACKFILL_BLOCKS: ${BACKFILL_BLOCKS:-}
+      BOOST_CONTRACT: ${BOOST_CONTRACT:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "127.0.0.1:${PORT:-8090}:8090"
+    restart: unless-stopped
+
+volumes:
+  db:

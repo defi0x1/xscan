@@ -1,7 +1,0 @@
-{
-  // Cloudflare Pages. The public https address of the Rust server is a secret:
-  // npx wrangler pages secret put BACKEND_URL
-  "name": "xscan",
-  "pages_build_output_dir": "dist",
-  "compatibility_date": "2026-12-01"
-}

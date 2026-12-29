@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # The whole boost feature on this machine: a fork of X Layer (anvil, port 8545), the contract, the server (port 8095) and
-# three boosted tokens. Nothing reaches the real chain. Ctrl-C stops everything; the database and the logs stay in a new
-# temporary folder, whose path is shown, until the system clears it.
+# three boosted tokens, on a PostgreSQL of its own. Nothing reaches the real chain. Ctrl-C stops everything and removes the
+# database; the logs stay in a temporary folder, whose path is shown.
 #
-#   ./scripts/boost-local.sh [database]
+#   ./scripts/boost-local.sh
 #
-# Without a database it reads the last hour of X Layer, which holds only a few tokens. With the file of an earlier run it starts
-# from a copy of that, for a full feed and record, and reads only what is missing since: about two minutes for each hour.
+# It reads the last hour of X Layer, which holds only a few tokens. Set BACKFILL_BLOCKS for more; one block is one second.
 #
-# Needs Foundry, jq and a built frontend (cd web && npm ci && npm run build).
+# Needs Docker, Foundry, jq and a built frontend (cd web && npm ci && npm run build).
 # The fork gets no new trades, so the Trending bar empties within the hour: start again for fresh ones.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,12 +27,14 @@ for port in 8545 8095; do
 done
 
 tmp=$(mktemp -d)
+db=$(docker run -d --rm -e POSTGRES_USER=xscan -e POSTGRES_PASSWORD=xscan -p 127.0.0.1::5432 postgres:18-alpine)
 anvil_pid=
 server_pid=
 stop() {
   if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true; fi
   if [ -n "$anvil_pid" ]; then kill "$anvil_pid" 2>/dev/null || true; fi
   wait
+  docker stop -t 1 "$db" >/dev/null
 }
 trap stop EXIT
 trap 'exit 130' INT TERM
@@ -47,10 +48,13 @@ check() {
   fi
 }
 
+until docker exec "$db" pg_isready -q -U xscan -h 127.0.0.1; do sleep 1; done
+DATABASE_URL="postgres://xscan:xscan@$(docker port "$db" 5432/tcp)/xscan"
+
 # Runs the server with the given extra settings.
 start_server() {
-  env "$@" DB_PATH="$tmp/xscan.db" LISTEN=127.0.0.1:8095 BACKFILL_BLOCKS="${BACKFILL_BLOCKS:-3600}" \
-    "${CARGO_TARGET_DIR:-target}/debug/xscan" >>"$tmp/server.log" 2>&1 &
+  env "$@" DATABASE_URL="$DATABASE_URL" LISTEN=127.0.0.1:8095 BACKFILL_BLOCKS="${BACKFILL_BLOCKS:-3600}" \
+    "${CARGO_TARGET_DIR:-server/target}/debug/xscan" >>"$tmp/server.log" 2>&1 &
   server_pid=$!
 }
 
@@ -69,9 +73,8 @@ wait_feed() {
   done
 }
 
-cargo build
+cargo build --manifest-path server/Cargo.toml
 # The history comes from the real chain: through the fork every call becomes several, and the public endpoint would block us.
-if [ $# -gt 0 ]; then sqlite3 -readonly "$1" ".backup '$tmp/xscan.db'"; fi
 start_server BOOST_CONTRACT=
 echo "Reading X Layer up to now. Logs: $tmp"
 wait_feed 'all(.tokens[]; .liquidity_usd < 1000 or .wallets_complete)' 60
