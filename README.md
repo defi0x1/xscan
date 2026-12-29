@@ -1,14 +1,28 @@
-# Xscan
+<h1 align="center"><img src="docs/brand/xscan-icon.svg" width="34" height="34" alt=""> Xscan</h1>
 
-Xscan tracks new tokens on X Layer and records what happens in the 24 hours after each token meets a set of trading and liquidity thresholds. You can inspect the trades, compare wallet counts and see how many flagged tokens doubled or lost 90% of their value.
+<p align="center">
+  <strong>Discover new tokens on X Layer and follow their first 24 hours after a flag.</strong><br>
+  Rust · SQLite · React · TypeScript · English &amp; 中文
+</p>
 
-**Project status — December 2026.** The hosted live service has been retired. You can still explore the interface with sample data, browse a historical snapshot or run your own collector.
+<p align="center">
+  <a href="#try-the-interface">Quick start</a> ·
+  <a href="#product-tour">Product tour</a> ·
+  <a href="#run-your-own-scanner">Run locally</a> ·
+  <a href="#http-api">API</a> ·
+  <a href="SPEC.md">Specification</a> ·
+  <a href="LICENSE">MIT license</a>
+</p>
 
-![Xscan discovery feed showing token age, liquidity, volume and trading activity](docs/shots/feed-dark.png)
+![Xscan desktop feed with price trends, liquidity, distinct buyers and sellers, risk checks and performance since each flag](docs/shots/readme/discovery.png)
+
+Xscan watches decentralized exchanges on X Layer. When a new token meets the liquidity, wallet and risk criteria, Xscan records its price and follows it for 24 hours. The track record keeps every flag, including tokens that lose liquidity.
+
+> **Project status** · The hosted live service was retired in December 2026. The screenshots show generated sample data. You can explore the demo, browse the historical snapshot or run your own scanner.
 
 ## Try the interface
 
-Use Node.js 24 and npm. From the repository root, run the following commands.
+With Node.js 24 and npm installed, run these commands from the repository root.
 
 ```sh
 cd web
@@ -16,11 +30,19 @@ npm ci
 npm run dev
 ```
 
-Open [the sample feed](http://localhost:5173/?mock=1). If Vite prints a different port, use that port and keep `?mock=1`. This mode generates data in the browser and needs no Rust server, API keys or wallet. The default Vite proxy still points to the retired backend.
+Open [the sample feed](http://localhost:5173/?mock=1). If Vite prints a different port, use that port and keep `?mock=1`. This mode generates data in the browser and needs no Rust server, API keys or wallet.
 
-Press **/** to search by name, symbol or contract address. Open a token to inspect its pools and candles, then star it to save it in this browser. Switch to **Track record** to compare peak and 24-hour results. The interface supports English and Chinese.
+To test different feed states, try [empty](http://localhost:5173/?mock=1&state=empty), [delayed](http://localhost:5173/?mock=1&state=late) or [request error](http://localhost:5173/?mock=1&state=error).
 
-For UI testing, try the [empty feed](http://localhost:5173/?mock=1&state=empty), [delayed feed](http://localhost:5173/?mock=1&state=late) or [request error](http://localhost:5173/?mock=1&state=error).
+## Product tour
+
+| Search | Token details | Track record |
+| :---: | :---: | :---: |
+| ![Search dialog with top tokens by volume](docs/shots/readme/search.png) | ![Token price, multiple since flag and candlestick chart with the flag price marked](docs/shots/readme/token.png) | ![Distribution of 24-hour results with the median and loss rate](docs/shots/readme/record.png) |
+
+1. **Find a token.** Open Search or press <kbd>/</kbd>. Enter a name, symbol or contract address. Use the arrow keys and <kbd>Enter</kbd> to open a result.
+2. **Check what changed.** Compare the current price with the flag price and the highest recorded minute close. Inspect the pools and recent trades, then use the star to save the token in this browser.
+3. **Check the full record.** Compare the percentage that reached 2× with the percentage that lost at least 90% by the 24-hour cutoff. Open flags stay visible while the summary counts only completed observations.
 
 ## Choose a branch
 
@@ -63,9 +85,31 @@ One Rust process collects swap events, stores them in SQLite and serves a JSON A
 
 See [SPEC.md](SPEC.md) for exact definitions, API fields and known limitations. The [collector](src/collector.rs), [filter](src/filter.rs) and [tracker](src/tracker.rs) implement the data flow.
 
+## HTTP API
+
+The self-hosted server exposes these read endpoints on `http://127.0.0.1:8090`. Times are Unix seconds. Unknown values are `null`.
+
+| GET path | Response |
+| --- | --- |
+| `/api/tokens` | Current block, feed lag, flag thresholds and token rows |
+| `/api/tokens/{address}` | Token details, pools and up to 50 recent trades |
+| `/api/tokens/{address}/candles?tf=300` | Five-minute OHLCV candles for the main pool |
+| `/api/record` | All flags and aggregate 24-hour outcomes |
+| `/api/events` | Server-sent `tick` events with the block number and lag |
+
+For example, inspect the feed and follow new blocks in a second terminal. Stop the stream with Ctrl-C.
+
+```sh
+curl -fsS http://127.0.0.1:8090/api/tokens
+curl -N http://127.0.0.1:8090/api/events
+```
+
 ## Configuration
 
 All settings are optional. The process reads environment variables directly. Copy [.env.example](.env.example) to a private file if you use an environment loader. Xscan does not load it automatically. Without OKX credentials, GoPlus and GeckoTerminal can still provide some risk data.
+
+<details>
+<summary>Environment variables and defaults</summary>
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -81,9 +125,11 @@ All settings are optional. The process reads environment variables directly. Cop
 | `BACKFILL_BLOCKS` | `86400` | Blocks to read back on a fresh database (roughly one block per second) |
 | `RUST_LOG` | `info` | Log level |
 
+</details>
+
 ## Development and tests
 
-A debug server (`cargo run --locked`) reads `web/dist` from disk. Rebuild the frontend and reload the page to see changes. For hot reload against your own API, change the proxy target in [web/vite.config.ts](web/vite.config.ts) to `http://127.0.0.1:8090`.
+A debug server (`cargo run --locked`) reads `web/dist` from disk. For hot reload on `main` or `boost`, check that the [Vite API proxy](web/vite.config.ts) points to `http://127.0.0.1:8090`. Run the scanner and Vite in separate terminals, then open the Vite URL without `?mock=1`.
 
 ```sh
 (cd web && npm ci && npm run typecheck && npm run build)
@@ -93,9 +139,11 @@ python3 -m unittest discover -s tests
 
 Run `cargo test --locked --lib goplus_live` separately to exercise the external GoPlus API. The service can rate-limit requests.
 
+## Contributing
+
 For bug reports, include the branch, commit, steps to reproduce and expected behavior. For UI changes, include desktop and mobile screenshots. Keep API credentials, local databases and private wallet data out of reports and commits.
 
-## Self-hosting
+## Deploy with systemd
 
 Run one writer per SQLite database. The [systemd service](deploy/xscan.service) runs as the `xscan` user and stores state in `/var/lib/xscan`. On a Linux host with systemd, build the release binary first, then run these commands once.
 
